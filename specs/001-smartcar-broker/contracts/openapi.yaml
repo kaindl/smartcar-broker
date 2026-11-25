@@ -1,0 +1,456 @@
+openapi: 3.0.3
+info:
+  title: Smartcar Broker HTTP interfaces
+  version: 0.1.0
+  description: >-
+    Design contract. Webhook ingress is public; API and UI use a separate
+    private HTTPS listener. The server URL is illustrative, not a deployment
+    claim that the public and private surfaces share an origin.
+servers:
+  - url: https://broker.example.invalid
+paths:
+  /webhooks/smartcar:
+    post:
+      operationId: smartcarWebhook
+      description: >-
+        Public HTTPS ingress. Verify HMAC-SHA256 SC-Signature over exact raw
+        bytes using the Smartcar management token before parsing. Accept v4
+        VERIFY, VEHICLE_STATE and VEHICLE_ERROR events. Persist eligible events
+        before acknowledging. VERIFY returns challenge HMAC as JSON. Duplicate
+        event IDs are idempotent.
+      parameters:
+        - in: header
+          name: SC-Signature
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/VerifyEvent'
+                - $ref: '#/components/schemas/VehicleStateEvent'
+                - $ref: '#/components/schemas/VehicleErrorEvent'
+              discriminator:
+                propertyName: eventType
+                mapping:
+                  VERIFY: '#/components/schemas/VerifyEvent'
+                  VEHICLE_STATE: '#/components/schemas/VehicleStateEvent'
+                  VEHICLE_ERROR: '#/components/schemas/VehicleErrorEvent'
+      responses:
+        '200':
+          description: Event acknowledged, or signed VERIFY challenge response.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  challenge: {type: string, description: HMAC-SHA256 hex for VERIFY only}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request exceeds size limit}
+        '503': {description: Storage unavailable; event not acknowledged}
+  /api/v1/vehicles:
+    get:
+      operationId: listManagedVehicles
+      security: [{appToken: []}]
+      responses:
+        '200':
+          description: Managed vehicles only
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [vehicles]
+                properties:
+                  vehicles:
+                    type: array
+                    items:
+                      type: object
+                      required: [id]
+                      properties:
+                        id: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v1/vehicles/{vehicleId}/raw:
+    parameters:
+      - $ref: '#/components/parameters/VehicleId'
+    get:
+      operationId: getRawNotification
+      description: >-
+        Returns latest accepted webhook state unchanged semantically, wrapped
+        with broker metadata. Client reads never trigger provider requests.
+      security: [{appToken: []}]
+      responses:
+        '200':
+          description: Snapshot or explicit no-data result; observedAt is webhook receipt time.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Observation'
+                  - type: object
+                    required: [payload]
+                    properties:
+                      payload:
+                        type: object
+                        nullable: true
+                        additionalProperties: true
+                        description: Original complete Smartcar JSON event, or null when no_data.
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/vehicles/{vehicleId}/evcc:
+    parameters:
+      - $ref: '#/components/parameters/VehicleId'
+    get:
+      operationId: getEvccProjection
+      description: >-
+        Latest valid signal values; null means unavailable. Values may have
+        differing observation times and freshness. observedAt is the newest
+        projected signal observation. Startup data alone can make this endpoint
+        available while the raw endpoint remains no_data.
+      security: [{appToken: []}]
+      responses:
+        '200':
+          description: Projection, including explicit no-data.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Observation'
+                  - type: object
+                    required: [chargeLevelPercent, rangeKm, charging, chargeLimitPercent]
+                    properties:
+                      chargeLevelPercent: {$ref: '#/components/schemas/NumberSignal'}
+                      rangeKm: {$ref: '#/components/schemas/NumberSignal'}
+                      charging: {$ref: '#/components/schemas/BooleanSignal'}
+                      chargeLimitPercent: {$ref: '#/components/schemas/NumberSignal'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /ui:
+    get:
+      operationId: operatorDashboard
+      security: [{operatorSession: []}]
+      responses:
+        '200': {description: 'HTML dashboard with status, vehicles, tokens and settings'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /ui/login:
+    get:
+      operationId: loginPage
+      responses:
+        '200': {description: HTML login page; unavailable before CLI initialization}
+    post:
+      operationId: login
+      description: >-
+        Password form over private HTTPS. The login page supplies a
+        pre-authentication CSRF token bound to a short-lived cookie; successful
+        login rotates it into a separate secure session cookie.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [password, csrf]
+              properties:
+                password: {type: string, format: password}
+                csrf: {type: string}
+      responses:
+        '303': {description: Login successful; session cookie issued}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {description: Login throttled}
+  /ui/logout:
+    post:
+      operationId: logout
+      security: [{operatorSession: []}]
+      requestBody: {$ref: '#/components/requestBodies/CsrfForm'}
+      responses:
+        '303': {description: Session invalidated}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /ui/connect:
+    post:
+      operationId: startConnect
+      security: [{operatorSession: []}]
+      requestBody: {$ref: '#/components/requestBodies/CsrfForm'}
+      responses:
+        '303': {description: Redirect browser to Smartcar Connect with session-bound one-time state}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /ui/connect/callback:
+    get:
+      operationId: connectCallback
+      description: Private browser redirect; validate one-time state and verify connection with Smartcar before success.
+      security: [{operatorSession: []}]
+      parameters:
+        - in: query
+          name: state
+          required: true
+          schema: {type: string}
+        - in: query
+          name: user_id
+          schema: {type: string}
+        - in: query
+          name: error
+          schema: {type: string}
+        - in: query
+          name: error_description
+          schema: {type: string}
+      responses:
+        '303': {description: Callback processed; redirect to dashboard with resulting state}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /ui/vehicles/register:
+    post:
+      operationId: registerVehicle
+      security: [{operatorSession: []}]
+      requestBody: {$ref: '#/components/requestBodies/VehicleForm'}
+      responses:
+        '303': {description: Vehicle registered}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: Provider or storage unavailable}
+  /ui/vehicles/unregister:
+    post:
+      operationId: unregisterVehicle
+      security: [{operatorSession: []}]
+      requestBody: {$ref: '#/components/requestBodies/VehicleForm'}
+      responses:
+        '303': {description: Vehicle unregistered}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /ui/tokens/create:
+    post:
+      operationId: createToken
+      security: [{operatorSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrf, label]
+              properties:
+                csrf: {type: string}
+                label: {type: string, minLength: 1, maxLength: 100}
+      responses:
+        '200': {description: HTML page showing token secret once; no-store}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /ui/tokens/revoke:
+    post:
+      operationId: revokeToken
+      security: [{operatorSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrf, tokenId]
+              properties:
+                csrf: {type: string}
+                tokenId: {type: string}
+      responses:
+        '303': {description: Token revoked}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /ui/settings:
+    post:
+      operationId: updateSettings
+      description: >-
+        Persist the freshness threshold used by the one-time initialization
+        after broker restart. Fetch initial data for registered vehicles with
+        no cache; for vehicles with cached data, refresh only when the latest
+        data is older than this threshold. No polling occurs while the broker
+        remains running.
+      security: [{operatorSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrf, freshnessSeconds]
+              properties:
+                csrf: {type: string}
+                freshnessSeconds: {type: integer, minimum: 1, default: 300, description: Startup freshness threshold in seconds (default 5 minutes)}
+      responses:
+        '303': {description: Valid settings persisted}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+components:
+  securitySchemes:
+    appToken: {type: http, scheme: bearer}
+    operatorSession: {type: apiKey, in: cookie, name: broker_session}
+  parameters:
+    VehicleId:
+      in: path
+      name: vehicleId
+      required: true
+      schema: {type: string}
+  requestBodies:
+    CsrfForm:
+      required: true
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required: [csrf]
+            properties:
+              csrf: {type: string}
+    VehicleForm:
+      required: true
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required: [csrf, vehicleId]
+            properties:
+              csrf: {type: string}
+              vehicleId: {type: string}
+  responses:
+    BadRequest: {description: 'Invalid structure, values, callback state or CSRF input'}
+    Unauthorized: {description: Missing or invalid authentication}
+    Forbidden: {description: Invalid CSRF or insufficient operator authorization}
+    NotFound: {description: Vehicle not registered}
+  schemas:
+    Observation:
+      type: object
+      required: [vehicleId, status, observedAt, ageSeconds, stale, lastFailure]
+      properties:
+        vehicleId: {type: string}
+        status: {type: string, enum: [available, no_data]}
+        observedAt: {type: string, format: date-time, nullable: true}
+        ageSeconds: {type: integer, minimum: 0, nullable: true}
+        stale: {type: boolean, nullable: true}
+        lastFailure:
+          type: object
+          nullable: true
+          required: [category, at]
+          properties:
+            category: {type: string}
+            at: {type: string, format: date-time}
+    WebhookMeta:
+      type: object
+      required: [version, webhookId, deliveryId, deliveredAt]
+      properties:
+        version: {type: string, enum: ['4.0']}
+        webhookId: {type: string, minLength: 1}
+        deliveryId: {type: string, minLength: 1}
+        deliveredAt:
+          description: Epoch milliseconds or ISO 8601 date-time; provider documentation differs.
+          oneOf:
+            - {type: integer, minimum: 0}
+            - {type: string, format: date-time}
+      additionalProperties: true
+    WebhookParty:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string, minLength: 1}
+      additionalProperties: true
+    VerifyEvent:
+      type: object
+      required: [eventId, eventType, data, meta]
+      properties:
+        eventId: {type: string, minLength: 1}
+        eventType: {type: string, enum: [VERIFY]}
+        data:
+          type: object
+          required: [challenge]
+          properties:
+            challenge: {type: string, minLength: 1}
+          additionalProperties: true
+        meta: {$ref: '#/components/schemas/WebhookMeta'}
+      additionalProperties: true
+    VehicleStateEvent:
+      type: object
+      required: [eventId, eventType, data, meta]
+      properties:
+        eventId: {type: string, minLength: 1}
+        eventType: {type: string, enum: [VEHICLE_STATE]}
+        data:
+          type: object
+          required: [user, vehicle, triggers, signals]
+          properties:
+            user: {$ref: '#/components/schemas/WebhookParty'}
+            vehicle: {$ref: '#/components/schemas/WebhookParty'}
+            triggers:
+              type: array
+              items:
+                type: object
+                required: [code]
+                properties:
+                  code: {type: string, minLength: 1}
+                additionalProperties: true
+            signals:
+              type: array
+              items:
+                type: object
+                required: [code]
+                properties:
+                  code: {type: string, minLength: 1}
+                  body: {type: object, additionalProperties: true}
+                  status: {type: object, additionalProperties: true}
+                  meta: {type: object, additionalProperties: true}
+                additionalProperties: true
+          additionalProperties: true
+        meta:
+          allOf:
+            - $ref: '#/components/schemas/WebhookMeta'
+            - type: object
+              required: [sequence]
+              properties:
+                sequence: {type: integer, minimum: 0}
+      additionalProperties: true
+    VehicleErrorEvent:
+      type: object
+      required: [eventId, eventType, data, meta]
+      properties:
+        eventId: {type: string, minLength: 1}
+        eventType: {type: string, enum: [VEHICLE_ERROR]}
+        data:
+          type: object
+          required: [user, vehicle, errors]
+          properties:
+            user: {$ref: '#/components/schemas/WebhookParty'}
+            vehicle: {$ref: '#/components/schemas/WebhookParty'}
+            errors:
+              type: array
+              items:
+                type: object
+                required: [type, state]
+                properties:
+                  type: {type: string, minLength: 1}
+                  state: {type: string, enum: [ERROR, RESOLVED]}
+                additionalProperties: true
+          additionalProperties: true
+        meta: {$ref: '#/components/schemas/WebhookMeta'}
+      additionalProperties: true
+    NumberSignal:
+      type: object
+      nullable: true
+      required: [value, observedAt, ageSeconds, stale, source]
+      properties:
+        value: {type: number}
+        observedAt: {type: string, format: date-time}
+        ageSeconds: {type: integer, minimum: 0}
+        stale: {type: boolean}
+        source: {type: string, enum: [webhook, startup_refresh]}
+    BooleanSignal:
+      type: object
+      nullable: true
+      required: [value, observedAt, ageSeconds, stale, source]
+      properties:
+        value: {type: boolean}
+        observedAt: {type: string, format: date-time}
+        ageSeconds: {type: integer, minimum: 0}
+        stale: {type: boolean}
+        source: {type: string, enum: [webhook, startup_refresh]}

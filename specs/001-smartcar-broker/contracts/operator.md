@@ -1,0 +1,22 @@
+# Operator and local CLI contract
+
+This is a design contract, not an implemented executable. All state-changing WebUI forms use POST, a private HTTPS session and a session-bound CSRF token. Pages use `GET /ui` and render connection, vehicles, token labels/status, settings and failures. Missing/invalid session denies administrative pages/actions; client app tokens never authenticate UI. `POST /ui/login` is the only unauthenticated administrative entry point. `POST /ui/logout` invalidates the session. A successful form submission redirects to `/ui`; failures display sanitized errors and never claim success. See [HTTP OpenAPI](openapi.yaml).
+
+| UI operation | CLI command | Result / input |
+|---|---|---|
+| Initial operator credential setup: unavailable on UI | `smartcar-broker operator init` | Read password twice from physical console without echo or CLI arguments; fail if initialized. Persist Argon2id hash. No accounts/roles. |
+| Start Smartcar Connect: `POST /ui/connect` | deliberately unavailable | Browser redirects to Smartcar; return to private `GET /ui/connect/callback`, check one-time state and provider connection, show outcome. CLI must explicitly direct operator to UI if asked. |
+| View status/settings: `GET /ui` | `smartcar-broker status` | Connection status, startup initialization outcome, freshness threshold, and last failure. No credentials. |
+| List available and registered vehicles: `GET /ui` | `smartcar-broker vehicles list` | Discover available provider vehicle metadata and indicate managed status. Operator-initiated discovery does not fetch telemetry and is distinct from startup-only vehicle-data polling. Provider discovery failures are explicit, not false success. |
+| Register: `POST /ui/vehicles/register` | `smartcar-broker vehicles register VEHICLE_ID` | Register a provider-connected vehicle; return current state or failure. |
+| Unregister: `POST /ui/vehicles/unregister` | `smartcar-broker vehicles unregister VEHICLE_ID` | Remove from active client reads, reject in-flight stale writes. |
+| List tokens: `GET /ui` | `smartcar-broker tokens list` | IDs, labels, timestamps and revoked status only. |
+| Create token: `POST /ui/tokens/create` | `smartcar-broker tokens create --label LABEL` | Show secret exactly once, in response only; no logs or persisted plaintext. |
+| Revoke token: `POST /ui/tokens/revoke` | `smartcar-broker tokens revoke TOKEN_ID` | Immediately reject subsequent requests. |
+| Configure startup freshness threshold: `POST /ui/settings` | `smartcar-broker settings set --freshness SECONDS` | Validate and persist the threshold atomically; default is 300 seconds (5 minutes). At startup, fetch initial data for registered vehicles with no cache and refresh vehicles with cached data older than the threshold. No vehicle-data polling occurs after initialization while the broker remains running. |
+
+`smartcar-broker serve` starts the two HTTP listeners and the local Unix socket. CLI actions use that socket and common broker operations; nonzero exit on failure, readable diagnostics on stderr, no secret in arguments or logs. For `operator init`, daemon allows the bootstrap operation before the UI credential exists; initial input still travels over the protected Unix socket. First token creation prints the sole secret on stdout with a warning. A CLI command `connect` must not exist; unknown/unsupported connect command returns an error directing the operator to the UI.
+
+The daemon authorizes the socket using OS file ownership/mode plus peer credentials and verifies the caller is in an active physical local-console session; SSH sessions, forwarded sockets, noninteractive calls and unverifiable session identities are denied. On Linux this requires a concrete logind/seat or securely verified console TTY implementation; fail closed if unavailable. The deployer must protect the socket parent directory and restrict the broker OS group. Root can bypass host security and is outside this threat model. The same check applies to bootstrap. Test direct socket requests as well as CLI requests.
+
+Provider credentials are provisioned as protected secret files and the private redirect URI and listener addresses as daemon startup configuration; neither app tokens nor operator password are provider credentials. Register the webhook and signal subscriptions with Smartcar; application may manage subscription through v3 when registration is performed, otherwise the deployment must configure dashboard auto-enrollment. Either way only locally registered vehicles are served.

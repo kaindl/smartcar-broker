@@ -14,17 +14,17 @@
 ## Requirement Completeness
 
 - [x] No [NEEDS CLARIFICATION] markers remain — webhook ingress and evcc-oriented telemetry scope are resolved in the Clarifications section.
-- [x] Requirements are testable and unambiguous, including FR-006, FR-014, and the separation between CLI-initialized WebUI operator authorization and client API app tokens.
+- [x] Requirements are testable and unambiguous, including startup-only Smartcar polling for vehicles with no cached data and vehicles with stale cached data, the freshness threshold, FR-006, FR-014, and the separation between CLI-initialized WebUI operator authorization and client API app tokens.
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
-- [x] All acceptance scenarios are defined, including initial CLI setup and WebUI authorization denial for unauthenticated users or API app tokens.
+- [x] All acceptance scenarios are defined, including initial-value fetches for vehicles with no cache, threshold-based startup refresh eligibility for cached data, no polling while the broker remains running, initial CLI setup, and WebUI authorization denial for unauthenticated users or API app tokens.
 - [x] Edge cases are identified
 - [x] Scope is clearly bounded
 - [x] Dependencies and assumptions identified
 
 ## Feature Readiness
 
-- [x] All functional requirements have clear acceptance criteria — Acceptance scenarios cover the primary flows, including the resolved telemetry scope, network boundaries, simple WebUI operator authorization, and CLI initialization.
+- [x] All functional requirements have clear acceptance criteria — Acceptance scenarios cover the primary flows, including initial values for empty caches, threshold-based startup refresh for cached data, the resolved telemetry scope, network boundaries, simple WebUI operator authorization, and CLI initialization.
 - [x] User scenarios cover primary flows
 - [x] Feature meets measurable outcomes defined in Success Criteria
 - [x] No implementation details leak into specification
@@ -32,4 +32,4 @@
 ## Notes
 
 - Clarification questions are resolved; the spec is ready for planning. No credential format or mechanism, user accounts, roles, or password-recovery flow is specified.
-- The Smartcar Free-plan quota must be verified against current published plan terms during design; no numeric value is assumed here.
+- Smartcar polling is limited to startup initialization: registered vehicles with no cached data are requested for initial values, and vehicles with cached data are requested only when the latest data is older than the configurable threshold (default 5 minutes). The broker performs no periodic polling while running.

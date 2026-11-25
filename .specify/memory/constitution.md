@@ -32,21 +32,14 @@ documents its operations, request and response schemas, and relevant error
 responses. API changes MUST keep that description and its contract tests in sync.
 Rationale: a machine-readable contract makes APIs discoverable and verifiable.
 
-### VI. TypeScript Type Safety
-Application and library code in the TypeScript ecosystem MUST be written in
-TypeScript with type checking enabled. New code MUST NOT bypass type checking with
-unjustified `any` types, unchecked casts, or suppression directives; any necessary
-exception MUST be narrowly scoped and explained. Rationale: static checks catch
-interface errors before runtime.
-
-### VII. Deliberate Dependencies
+### VI. Deliberate Dependencies
 The project MUST keep its dependency set minimal. Before adding a dependency,
 contributors MUST evaluate its necessity, maintenance health, security posture,
 license compatibility, and the cost of an existing or standard-library alternative.
 The evaluation and reason for adoption MUST be recorded in the change. Rationale:
 every dependency adds maintenance, security, and licensing obligations.
 
-### VIII. Validated Interface Boundaries
+### VII. Validated Interface Boundaries
 All data crossing an interface between a local tool and an internet service MUST be
 validated at the boundary, in both directions. Validation MUST check the expected
 structure, types, and permitted values before data is consumed or forwarded; unsafe
@@ -56,10 +49,10 @@ untrusted or unexpected remote and local inputs.
 
 ## Implementation Constraints
 
-- Library selection and dependency additions MUST conform to Principles I and VII.
+- Library selection and dependency additions MUST conform to Principles I and VI.
 - REST API definitions MUST use OpenAPI as the authoritative documented contract.
-- Interface types and runtime validation MUST agree; static typing does not replace
-  validation of data received across a process or network boundary.
+- Interface data received across process or network boundaries MUST be validated
+  before use.
 
 ## Development Workflow
 
@@ -86,4 +79,4 @@ version and last-amended date. Contributors and reviewers MUST assess compliance
 with the constitution during implementation and review; deviations require an
 approved amendment before the nonconforming change is merged.
 
-**Version**: 1.0.0 | **Ratified**: 2026-11-24 | **Last Amended**: 2026-11-24
+**Version**: 2.0.0 | **Ratified**: 2026-11-24 | **Last Amended**: 2026-11-25
