@@ -1,0 +1,3 @@
+.github/agents/speckit.*.md
+.github/prompts/speckit.*.md
+.vscode/settings.json
