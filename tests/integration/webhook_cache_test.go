@@ -21,21 +21,6 @@ import (
 
 const integrationManagementToken = "integration-management-token"
 
-type sqliteWebhookStore struct {
-	db *sql.DB
-}
-
-func (s sqliteWebhookStore) PersistNotification(ctx context.Context, notification broker.Notification) error {
-	return storage.PersistNotification(ctx, s.db, storage.NotificationRecord{
-		EventID:         notification.EventID.String(),
-		VehicleID:       notification.VehicleID.String(),
-		Sequence:        notification.Sequence,
-		ReceivedAt:      notification.ReceivedAt,
-		JSONBytes:       notification.JSONBytes.Bytes(),
-		ProcessingState: string(notification.ProcessingState),
-	})
-}
-
 func openWebhookIntegrationDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	db, err := storage.Open(context.Background(), path)
@@ -98,9 +83,13 @@ func initializeRegisteredIntegrationVehicle(t *testing.T, db *sql.DB) {
 }
 
 func integrationEvent(eventID string, sequence uint64, unknownField string) string {
+	return integrationEventWithChargeLevel(eventID, sequence, "77", 1795651199000, unknownField)
+}
+
+func integrationEventWithChargeLevel(eventID string, sequence uint64, chargeLevel string, retrievedAt int64, unknownField string) string {
 	return fmt.Sprintf(
-		`{"eventId":%q,"eventType":"VEHICLE_STATE","data":{"user":{"id":"provider-user-integration"},"vehicle":{"id":"vehicle-integration"},"triggers":[{"code":"VEHICLE_STATE"}],"signals":[],"unknown":{"value":%q}},"meta":{"version":"4.0","webhookId":"webhook-integration","deliveryId":"delivery-%s","deliveredAt":"2026-11-26T00:00:00Z","sequence":%d}}`,
-		eventID, unknownField, eventID, sequence,
+		`{"eventId":%q,"eventType":"VEHICLE_STATE","data":{"user":{"id":"provider-user-integration"},"vehicle":{"id":"vehicle-integration"},"triggers":[{"code":"VEHICLE_STATE"}],"signals":[{"code":"tractionbattery-stateofcharge","body":{"value":%s,"unit":"percent"},"meta":{"retrievedAt":%d}}],"unknown":{"value":%q}},"meta":{"version":"4.0","webhookId":"webhook-integration","deliveryId":"delivery-%s","deliveredAt":"2026-11-26T00:00:00Z","sequence":%d}}`,
+		eventID, chargeLevel, retrievedAt, unknownField, eventID, sequence,
 	)
 }
 
@@ -127,7 +116,7 @@ func TestWebhookCacheOrderingDeduplicationRestartAndFailureRetention(t *testing.
 	initializeRegisteredIntegrationVehicle(t, db)
 	handler := ingress.NewWebhookHandler(ingress.WebhookConfig{
 		ManagementToken: integrationManagementToken,
-		Store:           sqliteWebhookStore{db: db},
+		Store:           ingress.SQLiteNotificationStore{DB: db},
 		Now:             func() time.Time { return time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC) },
 	})
 
@@ -159,6 +148,7 @@ func TestWebhookCacheOrderingDeduplicationRestartAndFailureRetention(t *testing.
 	if notificationCount != 2 {
 		t.Fatalf("stored %d events after duplicate delivery, want 2 unique IDs", notificationCount)
 	}
+	verifySignalProjection(t, db, "77", 1795651199000, "")
 	if response := sendIntegrationWebhook(handler, integrationErrorEvent("event-provider-error", "ERROR")); response.Code != http.StatusOK {
 		t.Fatalf("provider error event returned status %d: %s", response.Code, response.Body.String())
 	}
@@ -182,11 +172,19 @@ func TestWebhookCacheOrderingDeduplicationRestartAndFailureRetention(t *testing.
 		t.Fatal("resolved provider event did not clear the sanitized failure state")
 	}
 
+	invalidSignalEvent := integrationEventWithChargeLevel("event-invalid-signal", 3, "101", 1795651201000, "raw-data-still-kept")
+	if response := sendIntegrationWebhook(handler, invalidSignalEvent); response.Code != http.StatusOK {
+		t.Fatalf("event with an invalid individual signal returned status %d: %s", response.Code, response.Body.String())
+	}
+	verifySignalProjection(t, db, "77", 1795651199000, "provider_invalid_data")
+	latestEvent = invalidSignalEvent
+
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	db = openWebhookIntegrationDB(t, path)
-	verifyPersistedState(t, db, latestEvent, 2)
+	verifyPersistedState(t, db, latestEvent, 3)
+	verifySignalProjection(t, db, "77", 1795651199000, "provider_invalid_data")
 
 	if _, err := db.Exec(`
 		CREATE TRIGGER reject_test_notification
@@ -198,17 +196,18 @@ func TestWebhookCacheOrderingDeduplicationRestartAndFailureRetention(t *testing.
 	`); err != nil {
 		t.Fatal(err)
 	}
-	failedEvent := integrationEvent("event-storage-failure", 3, "must-not-commit")
+	failedEvent := integrationEvent("event-storage-failure", 4, "must-not-commit")
 	if response := sendIntegrationWebhook(handlerWithDB(db), failedEvent); response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("storage failure returned status %d, want 503: %s", response.Code, response.Body.String())
 	}
-	verifyPersistedState(t, db, latestEvent, 2)
+	verifyPersistedState(t, db, latestEvent, 3)
+	verifySignalProjection(t, db, "77", 1795651199000, "provider_invalid_data")
 }
 
 func handlerWithDB(db *sql.DB) http.Handler {
 	return ingress.NewWebhookHandler(ingress.WebhookConfig{
 		ManagementToken: integrationManagementToken,
-		Store:           sqliteWebhookStore{db: db},
+		Store:           ingress.SQLiteNotificationStore{DB: db},
 		Now:             func() time.Time { return time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC) },
 	})
 }
@@ -227,5 +226,27 @@ func verifyPersistedState(t *testing.T, db *sql.DB, wantRaw string, wantSequence
 	}
 	if sequence != wantSequence {
 		t.Fatalf("raw snapshot sequence = %d, want %d", sequence, wantSequence)
+	}
+}
+
+func verifySignalProjection(t *testing.T, db *sql.DB, wantValue string, wantRetrievedAt int64, wantError string) {
+	t.Helper()
+	var value, unit, source string
+	var retrievedAt, observedAt int64
+	var sanitizedError sql.NullString
+	if err := db.QueryRow(`
+		SELECT validated_value, unit, provider_retrieval_time, broker_observed_time, source, error
+		FROM signal_projections
+		WHERE vehicle_id = 'vehicle-integration'
+		  AND signal_code = 'tractionbattery-stateofcharge'
+	`).Scan(&value, &unit, &retrievedAt, &observedAt, &source, &sanitizedError); err != nil {
+		t.Fatal(err)
+	}
+	if value != wantValue || unit != "percent" || retrievedAt != wantRetrievedAt ||
+		source != "webhook" || observedAt != 1795651200000 ||
+		sanitizedError.Valid && sanitizedError.String != wantError ||
+		!sanitizedError.Valid && wantError != "" {
+		t.Fatalf("unexpected persisted signal projection: value=%s unit=%s retrieved=%d observed=%d source=%s error=%s",
+			value, unit, retrievedAt, observedAt, source, sanitizedError.String)
 	}
 }

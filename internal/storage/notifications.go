@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -24,6 +26,19 @@ type NotificationRecord struct {
 	ReceivedAt      time.Time
 	JSONBytes       []byte
 	ProcessingState string
+	Projections     []SignalProjectionRecord
+}
+
+// SignalProjectionRecord is a storage-safe normalized signal value emitted by
+// the broker's boundary validator.
+type SignalProjectionRecord struct {
+	SignalCode            string
+	ValidatedValue        []byte
+	Unit                  string
+	ProviderRetrievalTime *time.Time
+	BrokerObservedTime    time.Time
+	Source                string
+	Error                 string
 }
 
 // PersistNotification stores an event idempotently and updates the raw cache
@@ -52,18 +67,36 @@ func PersistNotification(ctx context.Context, db *sql.DB, record NotificationRec
 	var event struct {
 		EventID   string `json:"eventId"`
 		EventType string `json:"eventType"`
+		Data      struct {
+			Vehicle struct {
+				ID string `json:"id"`
+			} `json:"vehicle"`
+		} `json:"data"`
+		Meta struct {
+			Sequence json.RawMessage `json:"sequence"`
+		} `json:"meta"`
 	}
-	if err := json.Unmarshal(record.JSONBytes, &event); err != nil || event.EventID != record.EventID {
-		return errors.New("notification body does not match its event ID")
+	if err := json.Unmarshal(record.JSONBytes, &event); err != nil ||
+		event.EventID != record.EventID || event.Data.Vehicle.ID != record.VehicleID {
+		return errors.New("notification body does not match its event or vehicle ID")
 	}
 	switch record.ProcessingState {
 	case "accepted":
 		if event.EventType != "VEHICLE_STATE" || record.Sequence == nil || *record.Sequence > math.MaxInt64 {
 			return errors.New("accepted notification has invalid event type or sequence")
 		}
+		sequence, err := strconv.ParseInt(string(bytes.TrimSpace(event.Meta.Sequence)), 10, 64)
+		if err != nil || sequence < 0 || uint64(sequence) != *record.Sequence {
+			return errors.New("notification sequence does not match its event body")
+		}
 	case "provider_error":
-		if event.EventType != "VEHICLE_ERROR" || record.Sequence != nil {
+		if event.EventType != "VEHICLE_ERROR" || record.Sequence != nil || len(record.Projections) != 0 {
 			return errors.New("provider-error notification has invalid event type or sequence")
+		}
+	}
+	for _, projection := range record.Projections {
+		if err := validateSignalProjectionRecord(projection); err != nil {
+			return err
 		}
 	}
 
@@ -138,6 +171,13 @@ func PersistNotification(ctx context.Context, db *sql.DB, record NotificationRec
 				return fmt.Errorf("update cached notification observation time: %w", err)
 			}
 		}
+		if record.ProcessingState == "accepted" {
+			for _, projection := range record.Projections {
+				if err := persistSignalProjection(ctx, tx, record.VehicleID, projection); err != nil {
+					return err
+				}
+			}
+		}
 		if record.ProcessingState == "provider_error" {
 			if err := updateProviderFailure(ctx, tx, record.VehicleID, record.JSONBytes, receivedAt); err != nil {
 				return err
@@ -145,6 +185,118 @@ func PersistNotification(ctx context.Context, db *sql.DB, record NotificationRec
 		}
 		return nil
 	})
+}
+
+func validateSignalProjectionRecord(projection SignalProjectionRecord) error {
+	if !validNotificationIdentifier(projection.SignalCode) || len(projection.SignalCode) > 256 {
+		return errors.New("signal projection has an invalid code")
+	}
+	if projection.Source != "webhook" && projection.Source != "startup_refresh" {
+		return errors.New("signal projection has an invalid source")
+	}
+	if projection.Error != "" {
+		switch projection.Error {
+		case "provider_unavailable", "provider_invalid_data", "invalid_signature",
+			"storage_unavailable", "authentication_failed", "rate_limited", "unknown":
+		default:
+			return errors.New("signal projection has an invalid sanitized error")
+		}
+	}
+	if projection.ValidatedValue == nil {
+		if projection.Error == "" {
+			return errors.New("signal projection must contain a value or sanitized error")
+		}
+	} else {
+		if !json.Valid(projection.ValidatedValue) {
+			return errors.New("signal projection has an invalid JSON value")
+		}
+		var value any
+		decoder := json.NewDecoder(strings.NewReader(string(projection.ValidatedValue)))
+		decoder.UseNumber()
+		if err := decoder.Decode(&value); err != nil {
+			return errors.New("signal projection has an invalid JSON value")
+		}
+		switch value.(type) {
+		case json.Number, string, bool:
+		default:
+			return errors.New("signal projection value must be a JSON scalar")
+		}
+	}
+	if len(projection.Unit) > 32 || !utf8.ValidString(projection.Unit) {
+		return errors.New("signal projection unit is invalid")
+	}
+	for _, character := range projection.Unit {
+		if unicode.IsControl(character) {
+			return errors.New("signal projection unit contains a control character")
+		}
+	}
+	if _, err := notificationMillis(projection.BrokerObservedTime); err != nil {
+		return err
+	}
+	if projection.ProviderRetrievalTime != nil {
+		if _, err := notificationMillis(*projection.ProviderRetrievalTime); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func persistSignalProjection(ctx context.Context, tx *sql.Tx, vehicleID string, projection SignalProjectionRecord) error {
+	brokerObserved, err := notificationMillis(projection.BrokerObservedTime)
+	if err != nil {
+		return err
+	}
+	var providerRetrieved any
+	if projection.ProviderRetrievalTime != nil {
+		value, err := notificationMillis(*projection.ProviderRetrievalTime)
+		if err != nil {
+			return err
+		}
+		providerRetrieved = value
+	}
+	var validatedValue any
+	if projection.ValidatedValue != nil {
+		validatedValue = string(projection.ValidatedValue)
+	}
+	var sanitizedError any
+	if projection.Error != "" {
+		sanitizedError = projection.Error
+	}
+	var execErr error
+	if projection.Error != "" {
+		_, execErr = tx.ExecContext(ctx, `
+			INSERT INTO signal_projections (
+				vehicle_id, signal_code, validated_value, unit, provider_retrieval_time,
+				broker_observed_time, source, error
+			) VALUES (?, ?, NULL, ?, ?, ?, ?, ?)
+			ON CONFLICT(vehicle_id, signal_code) DO UPDATE SET
+				error = excluded.error
+			WHERE signal_projections.validated_value IS NULL OR
+			      COALESCE(excluded.provider_retrieval_time, excluded.broker_observed_time) >
+			      COALESCE(signal_projections.provider_retrieval_time, signal_projections.broker_observed_time)
+		`, vehicleID, projection.SignalCode, projection.Unit, providerRetrieved, brokerObserved, projection.Source, sanitizedError)
+	} else {
+		_, execErr = tx.ExecContext(ctx, `
+			INSERT INTO signal_projections (
+				vehicle_id, signal_code, validated_value, unit, provider_retrieval_time,
+				broker_observed_time, source, error
+			) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+			ON CONFLICT(vehicle_id, signal_code) DO UPDATE SET
+				validated_value = excluded.validated_value,
+				unit = excluded.unit,
+				provider_retrieval_time = excluded.provider_retrieval_time,
+				broker_observed_time = excluded.broker_observed_time,
+				source = excluded.source,
+				error = NULL
+			WHERE signal_projections.validated_value IS NULL OR
+			      COALESCE(excluded.provider_retrieval_time, excluded.broker_observed_time) >
+			      COALESCE(signal_projections.provider_retrieval_time, signal_projections.broker_observed_time)
+		`, vehicleID, projection.SignalCode, validatedValue, projection.Unit, providerRetrieved, brokerObserved, projection.Source)
+	}
+	if execErr != nil {
+		return fmt.Errorf("persist signal projection: %w", execErr)
+	}
+	return nil
 }
 
 func updateProviderFailure(ctx context.Context, tx *sql.Tx, vehicleID string, rawJSON []byte, occurredAt int64) error {
