@@ -55,7 +55,7 @@ description: "Dependency-ordered implementation tasks for Smartcar Broker"
 ### Tests for User Story 1
 
 - [X] T015 [P] [US1] Write webhook contract tests for valid signatures, invalid signatures, malformed envelopes, oversized bodies, VERIFY, duplicates, unknown fields, and storage failure in `tests/contract/webhook_contract_test.go`; confirm the missing handler behavior fails before implementation.
-- [ ] T016 [P] [US1] Write client API/OpenAPI contract tests for list, raw, evcc, authentication, no-data, stale, and unregistered-vehicle responses in `tests/contract/clientapi_contract_test.go` and `tests/contract/openapi_contract_test.go`; confirm expected failures before implementation.
+- [X] T016 [P] [US1] Write client API/OpenAPI contract tests for list, raw, evcc, authentication, no-data, stale, and unregistered-vehicle responses in `tests/contract/clientapi_contract_test.go` and `tests/contract/openapi_contract_test.go`; confirm expected failures before implementation.
 - [ ] T017 [P] [US1] Write webhook-to-cache integration tests for duplicate event IDs, sequence ordering, restart persistence, exact semantic raw-payload preservation, and failure retention in `tests/integration/webhook_cache_test.go`.
 
 ### Implementation for User Story 1
