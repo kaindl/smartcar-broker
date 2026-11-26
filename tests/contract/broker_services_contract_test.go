@@ -131,7 +131,7 @@ func TestAppTokenLifecycleReturnsSecretOnlyOnce(t *testing.T) {
 	if got := sha256.Sum256([]byte(secret)); got != token.SecretHash {
 		t.Fatal("persisted token hash does not match the one-time returned secret")
 	}
-	valid, err := domain.VerifyAppToken(ctx, db, secret, now)
+	valid, err := domain.VerifyAppToken(ctx, db, secret)
 	if err != nil || !valid {
 		t.Fatalf("new token verification = %v, %v; want true", valid, err)
 	}
@@ -147,14 +147,14 @@ func TestAppTokenLifecycleReturnsSecretOnlyOnce(t *testing.T) {
 	if strings.Contains(string(encoded), secret) {
 		t.Fatal("token list exposed the one-time secret")
 	}
-	if len(tokens) != 1 || tokens[0].ID != token.ID {
+	if len(tokens) != 1 || tokens[0].ID != token.ID.String() || tokens[0].Label != label.String() {
 		t.Fatalf("token listing = %+v, want the created token", tokens)
 	}
 
 	if err := domain.RevokeAppToken(ctx, db, token.ID, now.Add(time.Minute)); err != nil {
 		t.Fatalf("revoke app token: %v", err)
 	}
-	valid, err = domain.VerifyAppToken(ctx, db, secret, now.Add(2*time.Minute))
+	valid, err = domain.VerifyAppToken(ctx, db, secret)
 	if err != nil || valid {
 		t.Fatalf("revoked token verification = %v, %v; want false", valid, err)
 	}

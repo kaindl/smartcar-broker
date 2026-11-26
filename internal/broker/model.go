@@ -381,7 +381,7 @@ type AppToken struct {
 	Label      AppTokenLabel
 	CreatedAt  time.Time
 	RevokedAt  *time.Time
-	SecretHash TokenSecretHash
+	SecretHash TokenSecretHash `json:"-"`
 }
 
 type OperatorCredential struct {
