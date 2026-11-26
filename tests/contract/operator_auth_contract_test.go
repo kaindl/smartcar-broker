@@ -16,7 +16,7 @@ type contractConsoleAuthorizer struct {
 	err error
 }
 
-func (a contractConsoleAuthorizer) AuthorizeConsole(context.Context) error {
+func (a contractConsoleAuthorizer) AuthorizeConsole(context.Context, operator.ConsolePeer) error {
 	return a.err
 }
 
@@ -40,7 +40,7 @@ func TestPasswordInitializationRequiresPhysicalConsoleAndIsOneTime(t *testing.T)
 	password := "correct horse battery staple"
 
 	denied := contractConsoleAuthorizer{err: errors.New("not a physical local console")}
-	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), denied); err == nil {
+	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), operator.ConsolePeer{}, denied); err == nil {
 		t.Fatal("remote/non-console bootstrap was accepted")
 	}
 	var credentials int
@@ -52,13 +52,13 @@ func TestPasswordInitializationRequiresPhysicalConsoleAndIsOneTime(t *testing.T)
 	}
 
 	allowed := contractConsoleAuthorizer{}
-	if err := operator.InitializePassword(ctx, db, []byte(password), []byte("different confirmation"), allowed); err == nil {
+	if err := operator.InitializePassword(ctx, db, []byte(password), []byte("different confirmation"), operator.ConsolePeer{}, allowed); err == nil {
 		t.Fatal("password confirmation mismatch was accepted")
 	}
-	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), allowed); err != nil {
+	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), operator.ConsolePeer{}, allowed); err != nil {
 		t.Fatalf("initialize from authorized physical console: %v", err)
 	}
-	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), allowed); err == nil {
+	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), operator.ConsolePeer{}, allowed); err == nil {
 		t.Fatal("operator credential was initialized more than once")
 	}
 
@@ -78,7 +78,7 @@ func TestLoginSessionCSRFExpiryAndLogoutLifecycle(t *testing.T) {
 	ctx := context.Background()
 	db := openOperatorContractStore(t, filepath.Join(t.TempDir(), "operator-session.db"))
 	password := "correct horse battery staple"
-	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), contractConsoleAuthorizer{}); err != nil {
+	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), operator.ConsolePeer{}, contractConsoleAuthorizer{}); err != nil {
 		t.Fatal(err)
 	}
 

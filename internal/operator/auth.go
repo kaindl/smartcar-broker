@@ -53,7 +53,15 @@ var loginLimiter = struct {
 // physical local console. The Linux implementation is supplied by the
 // bootstrap/socket boundary, not by an HTTP handler.
 type ConsoleAuthorizer interface {
-	AuthorizeConsole(context.Context) error
+	AuthorizeConsole(context.Context, ConsolePeer) error
+}
+
+// ConsolePeer identifies the operating-system process authenticated by the
+// Unix socket's kernel peer-credential mechanism.
+type ConsolePeer struct {
+	PID int
+	UID uint32
+	GID uint32
 }
 
 // SessionCredentials contains the one-time session bearer and CSRF token
@@ -67,15 +75,22 @@ type SessionCredentials struct {
 // InitializePassword stores the first operator password only after a physical
 // console authorization and matching confirmation. It does not create user or
 // role records.
-func InitializePassword(ctx context.Context, db *sql.DB, password, confirmation []byte, console ConsoleAuthorizer) error {
+func InitializePassword(ctx context.Context, db *sql.DB, password, confirmation []byte, peer ConsolePeer, console ConsoleAuthorizer) error {
 	if ctx == nil || db == nil {
 		return errors.New("password initialization requires a context and database")
 	}
 	if console == nil {
 		return errors.New("password initialization requires physical console authorization")
 	}
-	if err := console.AuthorizeConsole(ctx); err != nil {
+	if err := console.AuthorizeConsole(ctx, peer); err != nil {
 		return errors.New("operator password initialization requires a physical local console")
+	}
+	return initializePasswordAuthorized(ctx, db, password, confirmation)
+}
+
+func initializePasswordAuthorized(ctx context.Context, db *sql.DB, password, confirmation []byte) error {
+	if ctx == nil || db == nil {
+		return errors.New("password initialization requires a context and database")
 	}
 	if len(password) < operatorPasswordMinBytes || len(password) > operatorPasswordMaxBytes ||
 		len(confirmation) > operatorPasswordMaxBytes {
