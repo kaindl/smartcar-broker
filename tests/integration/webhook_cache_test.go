@@ -1,0 +1,196 @@
+package integration_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"smartcar-broker/internal/broker"
+	"smartcar-broker/internal/ingress"
+	"smartcar-broker/internal/storage"
+)
+
+const integrationManagementToken = "integration-management-token"
+
+type sqliteWebhookStore struct {
+	db *sql.DB
+}
+
+func (s sqliteWebhookStore) PersistNotification(ctx context.Context, notification broker.Notification) error {
+	return storage.PersistNotification(ctx, s.db, notification)
+}
+
+func openWebhookIntegrationDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := storage.Open(context.Background(), path)
+	if err != nil {
+		t.Fatalf("open integration database: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close integration database: %v", err)
+		}
+	})
+	return db
+}
+
+func initializeRegisteredIntegrationVehicle(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	connectionID, err := broker.ParseConnectionID("primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userID, err := broker.ParseProviderUserID("provider-user-integration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appRef, err := broker.ParseSecretReference("secrets/application-id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientSecretRef, err := broker.ParseSecretReference("secrets/client-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	managementRef, err := broker.ParseSecretReference("secrets/management-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect, err := broker.ParseRedirectURI("https://broker.example.invalid/ui/connect/callback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broker.SaveConnection(ctx, db, broker.Connection{
+		ID:                       connectionID,
+		State:                    broker.ConnectionActive,
+		ProviderUserID:           userID,
+		ApplicationIDReference:   appRef,
+		ClientSecretReference:    clientSecretRef,
+		ManagementTokenReference: managementRef,
+		RedirectURI:              redirect,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	vehicleID, err := broker.ParseVehicleID("vehicle-integration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := broker.RegisterVehicle(ctx, db, connectionID, vehicleID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func integrationEvent(eventID string, sequence uint64, unknownField string) string {
+	return fmt.Sprintf(
+		`{"eventId":%q,"eventType":"VEHICLE_STATE","data":{"user":{"id":"provider-user-integration"},"vehicle":{"id":"vehicle-integration"},"triggers":[{"code":"VEHICLE_STATE"}],"signals":[],"unknown":{"value":%q}},"meta":{"version":"4.0","webhookId":"webhook-integration","deliveryId":"delivery-%s","deliveredAt":"2026-11-26T00:00:00Z","sequence":%d}}`,
+		eventID, unknownField, eventID, sequence,
+	)
+}
+
+func sendIntegrationWebhook(handler http.Handler, body string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "/webhooks/smartcar", bytes.NewBufferString(body))
+	mac := hmac.New(sha256.New, []byte(integrationManagementToken))
+	_, _ = mac.Write([]byte(body))
+	request.Header.Set("SC-Signature", hex.EncodeToString(mac.Sum(nil)))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+func TestWebhookCacheOrderingDeduplicationRestartAndFailureRetention(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "webhook-integration.db")
+	db := openWebhookIntegrationDB(t, path)
+	initializeRegisteredIntegrationVehicle(t, db)
+	handler := ingress.NewWebhookHandler(ingress.WebhookConfig{
+		ManagementToken: integrationManagementToken,
+		Store:           sqliteWebhookStore{db: db},
+		Now:             func() time.Time { return time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC) },
+	})
+
+	latestEvent := integrationEvent("event-sequence-2", 2, "keep-this-unknown-value")
+	if response := sendIntegrationWebhook(handler, latestEvent); response.Code != http.StatusOK {
+		t.Fatalf("latest event returned status %d: %s", response.Code, response.Body.String())
+	}
+	duplicate := integrationEvent("event-sequence-2", 999, "duplicate-must-not-overwrite")
+	if response := sendIntegrationWebhook(handler, duplicate); response.Code != http.StatusOK {
+		t.Fatalf("duplicate event returned status %d: %s", response.Code, response.Body.String())
+	}
+	olderEvent := integrationEvent("event-sequence-1", 1, "older-event")
+	if response := sendIntegrationWebhook(handler, olderEvent); response.Code != http.StatusOK {
+		t.Fatalf("out-of-order event returned status %d: %s", response.Code, response.Body.String())
+	}
+
+	verifyPersistedState(t, db, latestEvent, 2)
+	var olderState string
+	if err := db.QueryRow(`SELECT processing_state FROM notifications WHERE event_id = 'event-sequence-1'`).Scan(&olderState); err != nil {
+		t.Fatal(err)
+	}
+	if olderState != "ignored" {
+		t.Fatalf("out-of-order event state = %q, want ignored", olderState)
+	}
+	var notificationCount int
+	if err := db.QueryRow(`SELECT count(*) FROM notifications`).Scan(&notificationCount); err != nil {
+		t.Fatal(err)
+	}
+	if notificationCount != 2 {
+		t.Fatalf("stored %d events after duplicate delivery, want 2 unique IDs", notificationCount)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = openWebhookIntegrationDB(t, path)
+	verifyPersistedState(t, db, latestEvent, 2)
+
+	if _, err := db.Exec(`
+		CREATE TRIGGER reject_test_notification
+		BEFORE INSERT ON notifications
+		WHEN NEW.event_id = 'event-storage-failure'
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated storage failure');
+		END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	failedEvent := integrationEvent("event-storage-failure", 3, "must-not-commit")
+	if response := sendIntegrationWebhook(handlerWithDB(db), failedEvent); response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("storage failure returned status %d, want 503: %s", response.Code, response.Body.String())
+	}
+	verifyPersistedState(t, db, latestEvent, 2)
+}
+
+func handlerWithDB(db *sql.DB) http.Handler {
+	return ingress.NewWebhookHandler(ingress.WebhookConfig{
+		ManagementToken: integrationManagementToken,
+		Store:           sqliteWebhookStore{db: db},
+		Now:             func() time.Time { return time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC) },
+	})
+}
+
+func verifyPersistedState(t *testing.T, db *sql.DB, wantRaw string, wantSequence uint64) {
+	t.Helper()
+	var raw []byte
+	var sequence uint64
+	if err := db.QueryRow(`
+		SELECT raw_json, sequence FROM raw_snapshots WHERE vehicle_id = 'vehicle-integration'
+	`).Scan(&raw, &sequence); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(raw, []byte(wantRaw)) {
+		t.Fatalf("raw snapshot changed or lost unknown fields:\n got: %s\nwant: %s", raw, wantRaw)
+	}
+	if sequence != wantSequence {
+		t.Fatalf("raw snapshot sequence = %d, want %d", sequence, wantSequence)
+	}
+}
