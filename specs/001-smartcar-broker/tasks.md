@@ -77,7 +77,7 @@ description: "Dependency-ordered implementation tasks for Smartcar Broker"
 
 ### Tests for User Story 2
 
-- [ ] T022 [P] [US2] Write contract tests for authenticated Connect start/callback, one-time session-bound state, provider confirmation, vehicle discovery, and register/unregister UI forms in `tests/contract/operator_connection_contract_test.go`; confirm expected failures before implementation.
+- [X] T022 [P] [US2] Write contract tests for authenticated Connect start/callback, one-time session-bound state, provider confirmation, vehicle discovery, and register/unregister UI forms in `tests/contract/operator_connection_contract_test.go`; confirm expected failures before implementation.
 - [ ] T023 [P] [US2] Write provider/UI integration tests for authorization failure, invalid/expired/replayed state, registration failure, and unregister-versus-in-flight notification behavior in `tests/integration/operator_connection_test.go`.
 
 ### Implementation for User Story 2

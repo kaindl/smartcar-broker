@@ -135,7 +135,7 @@ paths:
       operationId: operatorDashboard
       security: [{operatorSession: []}]
       responses:
-        '200': {description: 'HTML dashboard with status, vehicles, tokens and settings'}
+        '200': {description: 'HTML dashboard with status, provider-discovered vehicles, registration controls, tokens and settings'}
         '401': {$ref: '#/components/responses/Unauthorized'}
   /ui/login:
     get:
