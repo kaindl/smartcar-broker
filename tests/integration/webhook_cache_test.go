@@ -26,7 +26,14 @@ type sqliteWebhookStore struct {
 }
 
 func (s sqliteWebhookStore) PersistNotification(ctx context.Context, notification broker.Notification) error {
-	return storage.PersistNotification(ctx, s.db, notification)
+	return storage.PersistNotification(ctx, s.db, storage.NotificationRecord{
+		EventID:         notification.EventID.String(),
+		VehicleID:       notification.VehicleID.String(),
+		Sequence:        notification.Sequence,
+		ReceivedAt:      notification.ReceivedAt,
+		JSONBytes:       notification.JSONBytes.Bytes(),
+		ProcessingState: string(notification.ProcessingState),
+	})
 }
 
 func openWebhookIntegrationDB(t *testing.T, path string) *sql.DB {
@@ -97,6 +104,13 @@ func integrationEvent(eventID string, sequence uint64, unknownField string) stri
 	)
 }
 
+func integrationErrorEvent(eventID, state string) string {
+	return fmt.Sprintf(
+		`{"eventId":%q,"eventType":"VEHICLE_ERROR","data":{"user":{"id":"provider-user-integration"},"vehicle":{"id":"vehicle-integration"},"errors":[{"type":"VEHICLE_DATA","state":%q,"message":"private provider diagnostic"}]},"meta":{"version":"4.0","webhookId":"webhook-integration","deliveryId":"delivery-%s","deliveredAt":"2026-11-26T00:00:00Z"}}`,
+		eventID, state, eventID,
+	)
+}
+
 func sendIntegrationWebhook(handler http.Handler, body string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, "/webhooks/smartcar", bytes.NewBufferString(body))
 	mac := hmac.New(sha256.New, []byte(integrationManagementToken))
@@ -108,7 +122,6 @@ func sendIntegrationWebhook(handler http.Handler, body string) *httptest.Respons
 }
 
 func TestWebhookCacheOrderingDeduplicationRestartAndFailureRetention(t *testing.T) {
-	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "webhook-integration.db")
 	db := openWebhookIntegrationDB(t, path)
 	initializeRegisteredIntegrationVehicle(t, db)
@@ -145,6 +158,28 @@ func TestWebhookCacheOrderingDeduplicationRestartAndFailureRetention(t *testing.
 	}
 	if notificationCount != 2 {
 		t.Fatalf("stored %d events after duplicate delivery, want 2 unique IDs", notificationCount)
+	}
+	if response := sendIntegrationWebhook(handler, integrationErrorEvent("event-provider-error", "ERROR")); response.Code != http.StatusOK {
+		t.Fatalf("provider error event returned status %d: %s", response.Code, response.Body.String())
+	}
+	var sanitizedCategory string
+	if err := db.QueryRow(`SELECT sanitized_category FROM failure_states WHERE scope = 'vehicle:vehicle-integration'`).Scan(&sanitizedCategory); err != nil {
+		t.Fatal(err)
+	}
+	if sanitizedCategory != "provider_unavailable" {
+		t.Fatalf("stored provider failure category %q is not sanitized", sanitizedCategory)
+	}
+	verifyPersistedState(t, db, latestEvent, 2)
+
+	if response := sendIntegrationWebhook(handler, integrationErrorEvent("event-provider-resolved", "RESOLVED")); response.Code != http.StatusOK {
+		t.Fatalf("resolved provider event returned status %d: %s", response.Code, response.Body.String())
+	}
+	var resolvedFailures int
+	if err := db.QueryRow(`SELECT count(*) FROM failure_states WHERE scope = 'vehicle:vehicle-integration'`).Scan(&resolvedFailures); err != nil {
+		t.Fatal(err)
+	}
+	if resolvedFailures != 0 {
+		t.Fatal("resolved provider event did not clear the sanitized failure state")
 	}
 
 	if err := db.Close(); err != nil {
