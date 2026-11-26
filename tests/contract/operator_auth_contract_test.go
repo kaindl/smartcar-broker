@@ -40,7 +40,7 @@ func TestPasswordInitializationRequiresPhysicalConsoleAndIsOneTime(t *testing.T)
 	password := "correct horse battery staple"
 
 	denied := contractConsoleAuthorizer{err: errors.New("not a physical local console")}
-	if err := operator.InitializePassword(ctx, db, password, password, denied); err == nil {
+	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), denied); err == nil {
 		t.Fatal("remote/non-console bootstrap was accepted")
 	}
 	var credentials int
@@ -52,13 +52,13 @@ func TestPasswordInitializationRequiresPhysicalConsoleAndIsOneTime(t *testing.T)
 	}
 
 	allowed := contractConsoleAuthorizer{}
-	if err := operator.InitializePassword(ctx, db, password, "different confirmation", allowed); err == nil {
+	if err := operator.InitializePassword(ctx, db, []byte(password), []byte("different confirmation"), allowed); err == nil {
 		t.Fatal("password confirmation mismatch was accepted")
 	}
-	if err := operator.InitializePassword(ctx, db, password, password, allowed); err != nil {
+	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), allowed); err != nil {
 		t.Fatalf("initialize from authorized physical console: %v", err)
 	}
-	if err := operator.InitializePassword(ctx, db, password, password, allowed); err == nil {
+	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), allowed); err == nil {
 		t.Fatal("operator credential was initialized more than once")
 	}
 
@@ -78,15 +78,15 @@ func TestLoginSessionCSRFExpiryAndLogoutLifecycle(t *testing.T) {
 	ctx := context.Background()
 	db := openOperatorContractStore(t, filepath.Join(t.TempDir(), "operator-session.db"))
 	password := "correct horse battery staple"
-	if err := operator.InitializePassword(ctx, db, password, password, contractConsoleAuthorizer{}); err != nil {
+	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), contractConsoleAuthorizer{}); err != nil {
 		t.Fatal(err)
 	}
 
 	now := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
-	if _, err := operator.Login(ctx, db, "wrong password", now); err == nil {
+	if _, err := operator.Login(ctx, db, []byte("wrong password"), now); err == nil {
 		t.Fatal("invalid password authenticated")
 	}
-	session, err := operator.Login(ctx, db, password, now)
+	session, err := operator.Login(ctx, db, []byte(password), now)
 	if err != nil {
 		t.Fatalf("login: %v", err)
 	}
