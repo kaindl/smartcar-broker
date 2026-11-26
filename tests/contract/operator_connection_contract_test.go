@@ -2,6 +2,7 @@ package contract_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"smartcar-broker/internal/broker"
 	"smartcar-broker/internal/operator"
 )
 
@@ -18,6 +20,25 @@ type operatorConnectionHTTPContract struct {
 	handler http.Handler
 	session string
 	csrf    string
+}
+
+type operatorContractConnectProvider struct{}
+
+func (operatorContractConnectProvider) BuildConnectURL(_ context.Context, redirect broker.RedirectURI, state string) (string, error) {
+	query := url.Values{
+		"application_id": {"contract-app"},
+		"redirect_uri":   {redirect.String()},
+		"response_type":  {"none"},
+		"state":          {state},
+	}
+	return "https://connect.smartcar.com/oauth/authorize?" + query.Encode(), nil
+}
+
+func (operatorContractConnectProvider) VerifyConnection(_ context.Context, userID string) error {
+	if userID != "provider-user-1" {
+		return errors.New("provider did not confirm user")
+	}
+	return nil
 }
 
 func newOperatorConnectionHTTPContract(t *testing.T) operatorConnectionHTTPContract {
@@ -32,22 +53,35 @@ func newOperatorConnectionHTTPContract(t *testing.T) operatorConnectionHTTPContr
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// This deliberately empty router records the expected pre-implementation
-	// failures. T026 replaces it with the composed operator routes.
-	return operatorConnectionHTTPContract{handler: http.NewServeMux(), session: session.SessionID, csrf: session.CSRFToken}
+	appRef, _ := broker.ParseSecretReference("file:/run/credentials/app-id")
+	clientRef, _ := broker.ParseSecretReference("file:/run/credentials/client-secret")
+	managementRef, _ := broker.ParseSecretReference("file:/run/credentials/management-token")
+	redirect, _ := broker.ParseRedirectURI("https://broker.example.invalid/ui/connect/callback")
+	connectService, err := broker.NewConnectService(broker.ConnectConfig{
+		DB: db, Provider: operatorContractConnectProvider{},
+		ApplicationIDReference:   appRef,
+		ClientSecretReference:    clientRef,
+		ManagementTokenReference: managementRef,
+		RedirectURI:              redirect,
+		Now:                      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := operator.NewUIRoutes(operator.UIConfig{
+		DB: db, Connect: connectService, Now: func() time.Time { return now },
+	})
+	return operatorConnectionHTTPContract{handler: handler, session: session.SessionID, csrf: session.CSRFToken}
 }
 
 func (c operatorConnectionHTTPContract) request(method, path, cookie, csrf string, values url.Values) *httptest.ResponseRecorder {
-	var body strings.Reader
 	if values == nil {
 		values = make(url.Values)
 	}
 	if csrf != "" {
 		values.Set("csrf", csrf)
 	}
-	body = *strings.NewReader(values.Encode())
-	request := httptest.NewRequest(method, path, &body)
+	request := httptest.NewRequest(method, path, strings.NewReader(values.Encode()))
 	if method == http.MethodPost {
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
@@ -109,7 +143,7 @@ func TestAuthenticatedConnectStartAndCallbackContract(t *testing.T) {
 		t.Fatalf("valid callback returned %d, want 303: %s", callback.Code, callback.Body.String())
 	}
 	replayed := contract.request(http.MethodGet, "/ui/connect/callback?state="+url.QueryEscape(state)+"&user_id=provider-user-1", contract.session, "", nil)
-	if replayed.Code != http.StatusSeeOther || strings.Contains(strings.ToLower(replayed.Header().Get("Location")), "connected") {
+	if replayed.Code != http.StatusBadRequest {
 		t.Fatalf("replayed callback was not safely rejected: status=%d location=%q", replayed.Code, replayed.Header().Get("Location"))
 	}
 }

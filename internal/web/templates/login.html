@@ -1,0 +1,21 @@
+{{define "login.html"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smartcar Broker sign in</title>
+</head>
+<body>
+  <main>
+    <h1>Smartcar Broker sign in</h1>
+    <form action="/ui/login" method="post">
+      <input type="hidden" name="csrf" value="{{.CSRFToken}}">
+      <label for="password">Operator password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
+    </form>
+  </main>
+</body>
+</html>
+{{end}}

@@ -1,0 +1,34 @@
+{{define "connect.html"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smartcar Broker</title>
+</head>
+<body>
+  <main>
+    <h1>Smartcar Broker</h1>
+    <section aria-labelledby="connection-heading">
+      <h2 id="connection-heading">Smartcar connection</h2>
+      <p id="connection-state">Connection state: {{.ConnectionState}}</p>
+      {{if .LastFailure}}
+      <p role="status">Last failure: {{.LastFailure}}</p>
+      {{end}}
+      {{if .ConnectionActive}}
+      <p>Smartcar connection confirmed.</p>
+      {{else}}
+      <form action="/ui/connect" method="post">
+        <input type="hidden" name="csrf" value="{{.CSRFToken}}">
+        <button type="submit">Connect Smartcar</button>
+      </form>
+      {{end}}
+    </section>
+    <form action="/ui/logout" method="post">
+      <input type="hidden" name="csrf" value="{{.CSRFToken}}">
+      <button type="submit">Log out</button>
+    </form>
+  </main>
+</body>
+</html>
+{{end}}

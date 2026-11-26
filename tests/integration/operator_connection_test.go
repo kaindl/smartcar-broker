@@ -2,8 +2,10 @@ package integration_test
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
@@ -20,6 +22,24 @@ func (a integrationConsoleAuthorizer) AuthorizeConsole(context.Context, operator
 	return a.err
 }
 
+type integrationConnectProvider struct {
+	verifyErr error
+}
+
+func (p integrationConnectProvider) BuildConnectURL(_ context.Context, redirect broker.RedirectURI, state string) (string, error) {
+	query := url.Values{
+		"application_id": {"integration-app"},
+		"redirect_uri":   {redirect.String()},
+		"response_type":  {"none"},
+		"state":          {state},
+	}
+	return "https://connect.smartcar.com/oauth/authorize?" + query.Encode(), nil
+}
+
+func (p integrationConnectProvider) VerifyConnection(context.Context, string) error {
+	return p.verifyErr
+}
+
 func TestConnectCallbackAuthorizationAndStateFailures(t *testing.T) {
 	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "connect-callback.db"))
 	password := []byte("integration operator password")
@@ -31,35 +51,83 @@ func TestConnectCallbackAuthorizationAndStateFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	appRef, _ := broker.ParseSecretReference("file:/run/credentials/app-id")
+	clientRef, _ := broker.ParseSecretReference("file:/run/credentials/client-secret")
+	managementRef, _ := broker.ParseSecretReference("file:/run/credentials/management-token")
+	redirect, _ := broker.ParseRedirectURI("https://broker.example.invalid/ui/connect/callback")
+	connectNow := now
+	provider := integrationConnectProvider{}
+	connectService, err := broker.NewConnectService(broker.ConnectConfig{
+		DB: db, Provider: provider,
+		ApplicationIDReference:   appRef,
+		ClientSecretReference:    clientRef,
+		ManagementTokenReference: managementRef,
+		RedirectURI:              redirect,
+		Now:                      func() time.Time { return connectNow },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := operator.NewUIRoutes(operator.UIConfig{DB: db, Connect: connectService, Now: func() time.Time { return connectNow }})
+	sessionCookie := &http.Cookie{Name: "broker_session", Value: session.SessionID}
+	requestCallback := func(query string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "/ui/connect/callback?"+query, nil)
+		request.AddCookie(sessionCookie)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	startAttempt := func() string {
+		t.Helper()
+		connectURL, err := connectService.Start(context.Background(), operatorSessionForTest(t, db, session.SessionID, connectNow))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := url.Parse(connectURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed.Query().Get("state")
+	}
 
-	// T026 replaces the empty router with the Connect callback implementation;
-	// these cases capture the required pre-implementation failures.
-	handler := http.NewServeMux()
-	cases := []struct {
-		name       string
-		query      string
-		wantStatus int
-	}{
-		{name: "provider authorization denied", query: "state=valid-state&error=access_denied", wantStatus: http.StatusSeeOther},
-		{name: "invalid state", query: "state=attacker-state&user_id=provider-user", wantStatus: http.StatusBadRequest},
-		{name: "expired state", query: "state=expired-state&user_id=provider-user", wantStatus: http.StatusBadRequest},
-		{name: "replayed state", query: "state=consumed-state&user_id=provider-user", wantStatus: http.StatusBadRequest},
+	deniedState := startAttempt()
+	denied := requestCallback("state=" + url.QueryEscape(deniedState) + "&error=access_denied&error_description=private+provider+text")
+	if denied.Code != http.StatusSeeOther || denied.Header().Get("Location") != "/ui?connection=error" {
+		t.Fatalf("provider authorization failure was not sanitized: status=%d location=%q", denied.Code, denied.Header().Get("Location"))
 	}
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, "/ui/connect/callback?"+test.query, nil)
-			request.AddCookie(&http.Cookie{Name: "broker_session", Value: session.SessionID})
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			if response.Code != test.wantStatus {
-				t.Errorf("callback returned %d, want %d", response.Code, test.wantStatus)
-			}
-			if test.name == "provider authorization denied" && response.Code == http.StatusSeeOther &&
-				response.Header().Get("Location") == "" {
-				t.Error("authorization failure redirect omitted the sanitized operator status destination")
-			}
-		})
+	connection, err := broker.GetConnection(context.Background(), db)
+	if err != nil || connection.State != broker.ConnectionError ||
+		connection.LastError != broker.FailureAuthenticationFailed {
+		t.Fatalf("authorization failure outcome = %+v, %v", connection, err)
 	}
+	if bad := requestCallback("state=attacker-state&user_id=provider-user-integration"); bad.Code != http.StatusBadRequest {
+		t.Fatalf("invalid state returned status %d, want 400", bad.Code)
+	}
+
+	expiredState := startAttempt()
+	connectNow = connectNow.Add(11 * time.Minute)
+	if expired := requestCallback("state=" + url.QueryEscape(expiredState) + "&user_id=provider-user-integration"); expired.Code != http.StatusBadRequest {
+		t.Fatalf("expired state returned status %d, want 400", expired.Code)
+	}
+	connectNow = connectNow.Add(-11 * time.Minute)
+
+	replayedState := startAttempt()
+	callbackQuery := "state=" + url.QueryEscape(replayedState) + "&user_id=provider-user-integration"
+	if first := requestCallback(callbackQuery); first.Code != http.StatusSeeOther {
+		t.Fatalf("first callback returned status %d, want 303", first.Code)
+	}
+	if replay := requestCallback(callbackQuery); replay.Code != http.StatusBadRequest {
+		t.Fatalf("replayed state returned status %d, want 400", replay.Code)
+	}
+}
+
+func operatorSessionForTest(t *testing.T, db *sql.DB, sessionID string, now time.Time) broker.OperatorSession {
+	t.Helper()
+	session, err := operator.ValidateSession(context.Background(), db, sessionID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return session
 }
 
 func TestVehicleRegistrationRejectsInactiveConnection(t *testing.T) {
