@@ -1,0 +1,55 @@
+{{define "vehicles.html"}}
+{{if .OperationMessage}}
+<p role="status">{{.OperationMessage}}</p>
+{{end}}
+{{if .VehicleFailure}}
+<p role="alert">Vehicle discovery failed: {{.VehicleFailure}}</p>
+{{end}}
+{{if .ManagementFailure}}
+<p role="alert">Vehicle management failed: {{.ManagementFailure}}</p>
+{{end}}
+<section aria-labelledby="provider-vehicles-heading">
+  <h2 id="provider-vehicles-heading">Provider-connected vehicles</h2>
+  {{if .VehicleDiscoveryAvailable}}
+    {{if .ProviderVehicles}}
+    <ul>
+      {{range .ProviderVehicles}}
+      <li>
+        {{.Make}} {{.Model}} ({{.ID}})
+        {{if .Registered}}<span>Managed</span>{{else}}
+        <form action="/ui/vehicles/register" method="post">
+          <input type="hidden" name="csrf" value="{{$.CSRFToken}}">
+          <input type="hidden" name="vehicleId" value="{{.ID}}">
+          <button type="submit">Register</button>
+        </form>
+        {{end}}
+      </li>
+      {{end}}
+    </ul>
+    {{else}}
+    <p>No provider-connected vehicles were found.</p>
+    {{end}}
+  {{else}}
+  <p>Connect Smartcar to discover vehicles.</p>
+  {{end}}
+</section>
+<section aria-labelledby="managed-vehicles-heading">
+  <h2 id="managed-vehicles-heading">Managed vehicles</h2>
+  {{if .ManagedVehicles}}
+  <ul>
+    {{range .ManagedVehicles}}
+    <li>
+      {{.ID}}
+      <form action="/ui/vehicles/unregister" method="post">
+        <input type="hidden" name="csrf" value="{{$.CSRFToken}}">
+        <input type="hidden" name="vehicleId" value="{{.ID}}">
+        <button type="submit">Unregister</button>
+      </form>
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p>No vehicles are currently managed.</p>
+  {{end}}
+</section>
+{{end}}

@@ -3,15 +3,18 @@ package integration_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"smartcar-broker/internal/broker"
 	"smartcar-broker/internal/operator"
+	"smartcar-broker/internal/smartcar"
 )
 
 type integrationConsoleAuthorizer struct {
@@ -24,6 +27,8 @@ func (a integrationConsoleAuthorizer) AuthorizeConsole(context.Context, operator
 
 type integrationConnectProvider struct {
 	verifyErr error
+	vehicles  []smartcar.Vehicle
+	listErr   error
 }
 
 func (p integrationConnectProvider) BuildConnectURL(_ context.Context, redirect broker.RedirectURI, state string) (string, error) {
@@ -38,6 +43,10 @@ func (p integrationConnectProvider) BuildConnectURL(_ context.Context, redirect 
 
 func (p integrationConnectProvider) VerifyConnection(context.Context, string) error {
 	return p.verifyErr
+}
+
+func (p integrationConnectProvider) ListVehicles(context.Context, string) ([]smartcar.Vehicle, error) {
+	return p.vehicles, p.listErr
 }
 
 func TestConnectCallbackAuthorizationAndStateFailures(t *testing.T) {
@@ -149,6 +158,70 @@ func TestVehicleRegistrationRejectsInactiveConnection(t *testing.T) {
 	}
 	if _, err := broker.RegisterVehicle(ctx, db, connection.ID, vehicleID); err == nil {
 		t.Fatal("vehicle registration succeeded without an active provider connection")
+	}
+}
+
+func TestVehicleRegistrationProviderFailureIsSanitizedAndNotPersistedAsSuccess(t *testing.T) {
+	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "registration-provider-failure.db"))
+	initializeRegisteredIntegrationVehicle(t, db)
+	ctx := context.Background()
+	password := []byte("integration operator password")
+	if err := operator.InitializePassword(ctx, db, password, password, operator.ConsolePeer{}, integrationConsoleAuthorizer{}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 26, 0, 10, 0, 0, time.UTC)
+	login, err := operator.Login(ctx, db, password, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := integrationConnectProvider{listErr: errors.New("client_secret=private-provider-diagnostic")}
+	appRef, _ := broker.ParseSecretReference("file:/run/credentials/app-id")
+	clientRef, _ := broker.ParseSecretReference("file:/run/credentials/client-secret")
+	managementRef, _ := broker.ParseSecretReference("file:/run/credentials/management-token")
+	redirect, _ := broker.ParseRedirectURI("https://broker.example.invalid/ui/connect/callback")
+	connectService, err := broker.NewConnectService(broker.ConnectConfig{
+		DB: db, Provider: provider,
+		ApplicationIDReference:   appRef,
+		ClientSecretReference:    clientRef,
+		ManagementTokenReference: managementRef,
+		RedirectURI:              redirect,
+		Now:                      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := operator.NewUIRoutes(operator.UIConfig{
+		DB: db, Connect: connectService, Vehicles: provider, Now: func() time.Time { return now },
+	})
+	form := url.Values{"csrf": {login.CSRFToken}, "vehicleId": {"vehicle-not-registered"}}
+	request := httptest.NewRequest(http.MethodPost, "/ui/vehicles/register", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: "broker_session", Value: login.SessionID})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/ui?vehicle=error" {
+		t.Fatalf("provider failure response = %d, location %q", response.Code, response.Header().Get("Location"))
+	}
+	var registered int
+	if err := db.QueryRow(`
+		SELECT count(*) FROM managed_vehicles
+		WHERE provider_vehicle_id = 'vehicle-not-registered' AND registered = 1
+	`).Scan(&registered); err != nil || registered != 0 {
+		t.Fatalf("provider failure registered a vehicle: count=%d err=%v", registered, err)
+	}
+	failureScope, _ := broker.ParseFailureScope("vehicle_discovery")
+	failure, err := broker.GetFailure(ctx, db, failureScope)
+	if err != nil || failure.SanitizedCategory != broker.FailureProviderUnavailable {
+		t.Fatalf("provider failure was not stored as sanitized category: %+v %v", failure, err)
+	}
+	dashboard := httptest.NewRequest(http.MethodGet, "/ui?vehicle=error", nil)
+	dashboard.AddCookie(&http.Cookie{Name: "broker_session", Value: login.SessionID})
+	dashboardResponse := httptest.NewRecorder()
+	handler.ServeHTTP(dashboardResponse, dashboard)
+	if strings.Contains(dashboardResponse.Body.String(), "private-provider-diagnostic") ||
+		!strings.Contains(dashboardResponse.Body.String(), "provider_unavailable") ||
+		!strings.Contains(dashboardResponse.Body.String(), "Vehicle operation failed") {
+		t.Fatalf("dashboard leaked or omitted sanitized provider failure: %s", dashboardResponse.Body.String())
 	}
 }
 

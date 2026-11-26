@@ -27,28 +27,38 @@ const (
 // UIConfig composes authenticated operator routes around the shared session
 // and Connect domain services.
 type UIConfig struct {
-	DB      *sql.DB
-	Connect *broker.ConnectService
-	Now     func() time.Time
+	DB       *sql.DB
+	Connect  *broker.ConnectService
+	Vehicles VehicleDiscoverer
+	Now      func() time.Time
 }
 
+// VehicleDiscoverer retrieves provider-connected vehicle metadata without
+// requesting vehicle telemetry.
 type uiRoutes struct {
 	db           *sql.DB
 	connect      *broker.ConnectService
+	vehicles     VehicleDiscoverer
 	now          func() time.Time
 	tmpl         *template.Template
 	loginCSRFKey [32]byte
 }
 
 type connectPage struct {
-	CSRFToken        string
-	ConnectionState  string
-	ConnectionActive bool
-	LastFailure      string
+	CSRFToken                 string
+	ConnectionState           string
+	ConnectionActive          bool
+	LastFailure               string
+	ProviderVehicles          []vehiclePageRow
+	ManagedVehicles           []vehiclePageRow
+	VehicleDiscoveryAvailable bool
+	VehicleFailure            string
+	ManagementFailure         string
+	OperationMessage          string
 }
 
-// NewUIRoutes serves the authenticated Connect dashboard and browser callback.
-// Vehicle management routes are added by the vehicle UI composition.
+// NewUIRoutes serves the authenticated operator dashboard, Connect flow, and
+// vehicle management routes.
 func NewUIRoutes(config UIConfig) http.Handler {
 	now := config.Now
 	if now == nil {
@@ -60,7 +70,7 @@ func NewUIRoutes(config UIConfig) http.Handler {
 			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 		})
 	}
-	routes := &uiRoutes{db: config.DB, connect: config.Connect, now: now, tmpl: tmpl}
+	routes := &uiRoutes{db: config.DB, connect: config.Connect, vehicles: config.Vehicles, now: now, tmpl: tmpl}
 	if _, err := io.ReadFull(rand.Reader, routes.loginCSRFKey[:]); err != nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
@@ -73,8 +83,8 @@ func NewUIRoutes(config UIConfig) http.Handler {
 	mux.HandleFunc("GET /ui", routes.dashboard)
 	mux.HandleFunc("POST /ui/connect", routes.startConnect)
 	mux.HandleFunc("GET /ui/connect/callback", routes.connectCallback)
-	mux.HandleFunc("POST /ui/vehicles/register", routes.vehicleManagementPending)
-	mux.HandleFunc("POST /ui/vehicles/unregister", routes.vehicleManagementPending)
+	mux.HandleFunc("POST /ui/vehicles/register", routes.registerVehicle)
+	mux.HandleFunc("POST /ui/vehicles/unregister", routes.unregisterVehicle)
 	return mux
 }
 
@@ -181,6 +191,7 @@ func (u *uiRoutes) dashboard(w http.ResponseWriter, r *http.Request) {
 		writeOperatorUnavailable(w)
 		return
 	}
+	page.OperationMessage = safeVehicleOperationMessage(r.URL.Query().Get("vehicle"))
 	connection, err := broker.GetConnection(r.Context(), u.db)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -194,6 +205,30 @@ func (u *uiRoutes) dashboard(w http.ResponseWriter, r *http.Request) {
 		if connection.LastError != "" {
 			page.LastFailure = string(connection.LastError)
 		}
+		if connection.State == broker.ConnectionActive {
+			vehicles, err := u.discoverVehicles(r.Context(), connection.ProviderUserID.String())
+			if err != nil {
+				page.VehicleFailure = u.failureCategory(r.Context(), "vehicle_discovery")
+			} else {
+				page.VehicleDiscoveryAvailable = true
+				page.ProviderVehicles = u.providerVehicleRows(vehicles)
+			}
+		}
+	}
+	page.ManagementFailure = u.failureCategory(r.Context(), "vehicle_management")
+	registered, err := broker.ListRegisteredVehicles(r.Context(), u.db)
+	if err != nil {
+		writeOperatorUnavailable(w)
+		return
+	}
+	registeredIDs := make(map[string]struct{}, len(registered))
+	for _, vehicle := range registered {
+		id := vehicle.ProviderVehicleID.String()
+		registeredIDs[id] = struct{}{}
+		page.ManagedVehicles = append(page.ManagedVehicles, vehiclePageRow{ID: id})
+	}
+	if page.VehicleDiscoveryAvailable {
+		page.ProviderVehicles = markRegisteredVehicles(page.ProviderVehicles, registeredIDs)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -262,22 +297,6 @@ func (u *uiRoutes) connectCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(w, r, destination, http.StatusSeeOther)
-}
-
-func (u *uiRoutes) vehicleManagementPending(w http.ResponseWriter, r *http.Request) {
-	if _, ok := u.authenticate(w, r); !ok {
-		return
-	}
-	if err := parseOperatorForm(w, r); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-	cookie, err := r.Cookie(operatorSessionCookie)
-	if err != nil || ValidateCSRF(r.Context(), u.db, cookie.Value, r.Form.Get("csrf"), u.now()) != nil {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	writeOperatorUnavailable(w)
 }
 
 func (u *uiRoutes) authenticate(w http.ResponseWriter, r *http.Request) (broker.OperatorSession, bool) {

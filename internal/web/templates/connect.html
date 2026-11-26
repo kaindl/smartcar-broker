@@ -24,6 +24,7 @@
       </form>
       {{end}}
     </section>
+    {{template "vehicles.html" .}}
     <form action="/ui/logout" method="post">
       <input type="hidden" name="csrf" value="{{.CSRFToken}}">
       <button type="submit">Log out</button>

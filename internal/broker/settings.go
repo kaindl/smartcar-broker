@@ -154,3 +154,19 @@ func GetFailure(ctx context.Context, db *sql.DB, scope FailureScope) (FailureSta
 	}
 	return result, nil
 }
+
+// ClearFailure removes a resolved failure for a validated scope.
+func ClearFailure(ctx context.Context, db *sql.DB, scope FailureScope) error {
+	if ctx == nil || db == nil || scope.IsZero() {
+		return errors.New("failure clearing requires a context, database, and scope")
+	}
+	if _, err := ParseFailureScope(scope.String()); err != nil {
+		return err
+	}
+	return storage.WithTx(ctx, db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM failure_states WHERE scope = ?`, scope.String()); err != nil {
+			return fmt.Errorf("clear sanitized failure state: %w", err)
+		}
+		return nil
+	})
+}

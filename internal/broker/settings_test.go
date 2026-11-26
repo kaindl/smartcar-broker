@@ -112,6 +112,12 @@ func TestFailureStateAcceptsSanitizedCategoriesOnly(t *testing.T) {
 	if _, err := GetFailure(ctx, db, missing); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("missing failure lookup error = %v, want sql.ErrNoRows", err)
 	}
+	if err := ClearFailure(ctx, db, scope); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GetFailure(ctx, db, scope); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("resolved failure lookup error = %v, want sql.ErrNoRows", err)
+	}
 }
 
 func ptrTime(value time.Time) *time.Time { return &value }

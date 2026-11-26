@@ -14,6 +14,7 @@ import (
 
 	"smartcar-broker/internal/broker"
 	"smartcar-broker/internal/operator"
+	"smartcar-broker/internal/smartcar"
 )
 
 type operatorConnectionHTTPContract struct {
@@ -39,6 +40,14 @@ func (operatorContractConnectProvider) VerifyConnection(_ context.Context, userI
 		return errors.New("provider did not confirm user")
 	}
 	return nil
+}
+
+func (operatorContractConnectProvider) ListVehicles(context.Context, string) ([]smartcar.Vehicle, error) {
+	vehicleID, _ := broker.ParseVehicleID("vehicle-1")
+	return []smartcar.Vehicle{{
+		ID: vehicleID, Make: "Tesla", Model: "Model 3", Year: 2024,
+		PowertrainType: "BEV", Mode: "live",
+	}}, nil
 }
 
 func newOperatorConnectionHTTPContract(t *testing.T) operatorConnectionHTTPContract {
@@ -69,7 +78,7 @@ func newOperatorConnectionHTTPContract(t *testing.T) operatorConnectionHTTPContr
 		t.Fatal(err)
 	}
 	handler := operator.NewUIRoutes(operator.UIConfig{
-		DB: db, Connect: connectService, Now: func() time.Time { return now },
+		DB: db, Connect: connectService, Vehicles: operatorContractConnectProvider{}, Now: func() time.Time { return now },
 	})
 	return operatorConnectionHTTPContract{handler: handler, session: session.SessionID, csrf: session.CSRFToken}
 }
@@ -145,6 +154,35 @@ func TestAuthenticatedConnectStartAndCallbackContract(t *testing.T) {
 	replayed := contract.request(http.MethodGet, "/ui/connect/callback?state="+url.QueryEscape(state)+"&user_id=provider-user-1", contract.session, "", nil)
 	if replayed.Code != http.StatusBadRequest {
 		t.Fatalf("replayed callback was not safely rejected: status=%d location=%q", replayed.Code, replayed.Header().Get("Location"))
+	}
+
+	dashboard := contract.request(http.MethodGet, "/ui", contract.session, "", nil)
+	if dashboard.Code != http.StatusOK || !strings.Contains(dashboard.Body.String(), "vehicle-1") ||
+		!strings.Contains(dashboard.Body.String(), "Register") {
+		t.Fatalf("provider discovery was not rendered on the authenticated dashboard: %d %s", dashboard.Code, dashboard.Body.String())
+	}
+	register := contract.request(http.MethodPost, "/ui/vehicles/register", contract.session, contract.csrf, url.Values{"vehicleId": {"vehicle-1"}})
+	if register.Code != http.StatusSeeOther {
+		t.Fatalf("provider-connected vehicle registration returned %d: %s", register.Code, register.Body.String())
+	}
+	managed := contract.request(http.MethodGet, "/ui?vehicle=registered", contract.session, "", nil)
+	if !strings.Contains(managed.Body.String(), "Unregister") || !strings.Contains(managed.Body.String(), "Vehicle registered.") {
+		t.Fatalf("registration state was not reflected in dashboard: %s", managed.Body.String())
+	}
+	unregister := contract.request(http.MethodPost, "/ui/vehicles/unregister", contract.session, contract.csrf, url.Values{"vehicleId": {"vehicle-1"}})
+	if unregister.Code != http.StatusSeeOther {
+		t.Fatalf("vehicle unregister returned %d: %s", unregister.Code, unregister.Body.String())
+	}
+	if response := contract.request(http.MethodGet, "/ui?vehicle=unregistered", contract.session, "", nil); !strings.Contains(response.Body.String(), "Vehicle unregistered.") {
+		t.Fatalf("unregister outcome was not rendered: %s", response.Body.String())
+	}
+	unconnected := contract.request(http.MethodPost, "/ui/vehicles/register", contract.session, contract.csrf, url.Values{"vehicleId": {"vehicle-other"}})
+	if unconnected.Code != http.StatusSeeOther || unconnected.Header().Get("Location") != "/ui?vehicle=error" {
+		t.Fatalf("unconnected vehicle registration returned %d, location %q", unconnected.Code, unconnected.Header().Get("Location"))
+	}
+	failedDashboard := contract.request(http.MethodGet, "/ui?vehicle=error", contract.session, "", nil)
+	if !strings.Contains(failedDashboard.Body.String(), "Vehicle management failed: provider_invalid_data") {
+		t.Fatalf("unregistered provider vehicle failure was not sanitized: %s", failedDashboard.Body.String())
 	}
 }
 
