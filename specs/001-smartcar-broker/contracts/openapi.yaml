@@ -72,6 +72,7 @@ paths:
                       properties:
                         id: {type: string}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: Storage unavailable}
   /api/v1/vehicles/{vehicleId}/raw:
     parameters:
       - $ref: '#/components/parameters/VehicleId'
@@ -99,6 +100,7 @@ paths:
                         description: Original complete Smartcar JSON event, or null when no_data.
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '503': {description: Storage or freshness configuration unavailable}
   /api/v1/vehicles/{vehicleId}/evcc:
     parameters:
       - $ref: '#/components/parameters/VehicleId'
@@ -127,6 +129,7 @@ paths:
                       chargeLimitPercent: {$ref: '#/components/schemas/NumberSignal'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '503': {description: Storage or freshness configuration unavailable}
   /ui:
     get:
       operationId: operatorDashboard

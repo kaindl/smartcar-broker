@@ -194,7 +194,8 @@ func TestClientAPIStaleRawAndEvccResponses(t *testing.T) {
 	if !ok {
 		t.Fatalf("raw response payload is not an object: %#v", rawResult["payload"])
 	}
-	if payload["unknown"] != "preserve-me" {
+	payloadData, ok := payload["data"].(map[string]any)
+	if !ok || payloadData["unknown"] != "preserve-me" {
 		t.Fatalf("raw response omitted unknown event data: %#v", payload)
 	}
 

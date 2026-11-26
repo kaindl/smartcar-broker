@@ -19,9 +19,9 @@ func TestOpenAPIClientRoutesDeclareBearerSecurityAndErrors(t *testing.T) {
 		operation string
 		errors    []string
 	}{
-		{"/api/v1/vehicles:", "listManagedVehicles", []string{"'401'"}},
-		{"/api/v1/vehicles/{vehicleId}/raw:", "getRawNotification", []string{"'401'", "'404'"}},
-		{"/api/v1/vehicles/{vehicleId}/evcc:", "getEvccProjection", []string{"'401'", "'404'"}},
+		{"/api/v1/vehicles:", "listManagedVehicles", []string{"'401'", "'503'"}},
+		{"/api/v1/vehicles/{vehicleId}/raw:", "getRawNotification", []string{"'401'", "'404'", "'503'"}},
+		{"/api/v1/vehicles/{vehicleId}/evcc:", "getEvccProjection", []string{"'401'", "'404'", "'503'"}},
 	}
 	for _, route := range routes {
 		start := strings.Index(spec, route.path)
