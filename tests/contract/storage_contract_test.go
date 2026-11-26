@@ -3,6 +3,7 @@ package contract_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -72,8 +73,8 @@ func TestStorePersistsAcrossReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "persistent.db")
 
 	db := openTestStore(t, path)
-	if _, err := db.Exec(`INSERT INTO startup_refresh_configuration (id, freshness_threshold_seconds) VALUES (1, 900)`); err != nil {
-		t.Fatalf("write startup threshold: %v", err)
+	if _, err := db.Exec(`UPDATE startup_refresh_configuration SET freshness_threshold_seconds = 900 WHERE id = 1`); err != nil {
+		t.Fatalf("update startup threshold: %v", err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -114,5 +115,82 @@ func TestOpenFailsSafelyForDirectoryPath(t *testing.T) {
 	}
 	if info, err := os.Stat(path); err != nil || !info.IsDir() {
 		t.Fatalf("database failure changed directory path: info=%v err=%v", info, err)
+	}
+}
+
+func TestDatabaseAndWALFilesHaveRestrictedPermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private.db")
+	db := openTestStore(t, path)
+	if _, err := db.Exec(`UPDATE startup_refresh_configuration SET freshness_threshold_seconds = 600 WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, file := range []string{path, path + "-wal", path + "-shm"} {
+		info, err := os.Stat(file)
+		if os.IsNotExist(err) && file != path {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("stat %q: %v", file, err)
+		}
+		if got := info.Mode().Perm() & 0o077; got != 0 {
+			t.Errorf("%s exposes group/other permissions: %04o", file, info.Mode().Perm())
+		}
+	}
+}
+
+func TestWithTxRollsBackOnCallbackFailure(t *testing.T) {
+	db := openTestStore(t, filepath.Join(t.TempDir(), "transaction.db"))
+	callbackErr := errors.New("deliberate test failure")
+
+	err := storage.WithTx(context.Background(), db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE startup_refresh_configuration SET freshness_threshold_seconds = 600 WHERE id = 1`); err != nil {
+			return err
+		}
+		return callbackErr
+	})
+	if !errors.Is(err, callbackErr) {
+		t.Fatalf("WithTx error = %v, want callback error", err)
+	}
+
+	var threshold int
+	if err := db.QueryRow(`SELECT freshness_threshold_seconds FROM startup_refresh_configuration WHERE id = 1`).Scan(&threshold); err != nil {
+		t.Fatal(err)
+	}
+	if threshold != 300 {
+		t.Fatalf("rolled-back threshold = %d, want 300", threshold)
+	}
+}
+
+func TestSQLiteConnectionSafetyPragmas(t *testing.T) {
+	db := openTestStore(t, filepath.Join(t.TempDir(), "pragmas.db"))
+	connections := make([]*sql.Conn, 2)
+	for i := range connections {
+		conn, err := db.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		connections[i] = conn
+		t.Cleanup(func() {
+			if err := conn.Close(); err != nil {
+				t.Errorf("close SQLite test connection: %v", err)
+			}
+		})
+	}
+
+	for i, conn := range connections {
+		var foreignKeys, busyTimeout int
+		if err := conn.QueryRowContext(context.Background(), `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.QueryRowContext(context.Background(), `PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil {
+			t.Fatal(err)
+		}
+		if foreignKeys != 1 {
+			t.Errorf("connection %d foreign_keys = %d, want 1", i, foreignKeys)
+		}
+		if busyTimeout != 5000 {
+			t.Errorf("connection %d busy_timeout = %d, want 5000", i, busyTimeout)
+		}
 	}
 }
