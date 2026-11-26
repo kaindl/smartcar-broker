@@ -18,7 +18,7 @@ description: "Dependency-ordered implementation tasks for Smartcar Broker"
 
 **Purpose**: Establish the Go application skeleton without adopting unreviewed dependencies.
 
-- [ ] T001 Initialize the Go module for Go 1.25+ and create the daemon/CLI entry point in `go.mod` and `cmd/smartcar-broker/main.go`; preserve the root `LICENSE.md` (`GPL-3.0-or-later`).
+- [X] T001 Initialize the Go module for Go 1.25+ and create the daemon/CLI entry point in `go.mod` and `cmd/smartcar-broker/main.go`; preserve the root `LICENSE.md` (`GPL-3.0-or-later`).
 - [ ] T002 Review each proposed third-party dependency and its exact version, transitive licenses, GPL-3.0-or-later compatibility, maintenance, security posture, and standard-library alternatives; record evidence and decisions in `specs/001-smartcar-broker/research.md`, and add only approved dependencies to `go.mod` and `go.sum`.
 
 ---

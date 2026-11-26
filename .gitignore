@@ -1,1 +1,21 @@
 .vscode/settings.json
+
+# Go build and test outputs
+/bin/
+/build/
+/dist/
+/vendor/
+*.exe
+*.test
+*.out
+
+# Local configuration and runtime artifacts
+.env*
+*.log
+*.tmp
+*.swp
+
+# Editor and operating-system files
+.DS_Store
+Thumbs.db
+.idea/
