@@ -32,7 +32,11 @@ func (a integrationPeerRecorder) AuthorizeConsole(_ context.Context, peer operat
 
 func startOperatorIntegrationSocket(t *testing.T, db *sql.DB, authorizer operator.ConsoleAuthorizer) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "operator.sock")
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "operator.sock")
 	socket, err := operator.ListenBootstrapSocket(db, path, os.Getgid(), authorizer)
 	if err != nil {
 		t.Fatalf("listen on operator socket: %v", err)

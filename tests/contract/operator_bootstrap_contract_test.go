@@ -14,7 +14,11 @@ import (
 
 func startBootstrapSocket(t *testing.T, db *sql.DB, authorizer contractConsoleAuthorizer) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "operator.sock")
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "operator.sock")
 	socket, err := operator.ListenBootstrapSocket(db, path, os.Getgid(), authorizer)
 	if err != nil {
 		t.Fatalf("listen on protected bootstrap socket: %v", err)

@@ -104,7 +104,7 @@ description: "Dependency-ordered implementation tasks for Smartcar Broker"
 
 ### Implementation for User Story 4
 
-- [ ] T030 [US4] Implement authenticated local-socket dispatch for all shared operator operations in `internal/operator/socket.go`; apply OS ownership/mode, peer-credential checks, physical-console verification on every call, and nonzero errors without exposing secrets in logs.
+- [X] T030 [US4] Implement authenticated local-socket dispatch for all shared operator operations in `internal/operator/socket.go`; apply OS ownership/mode, peer-credential checks, physical-console verification on every call, and nonzero errors without exposing secrets in logs.
 - [ ] T031 [US4] Implement CLI command parsing and handlers for status, vehicle discovery/management, token management, and persisted freshness settings in `cmd/smartcar-broker/cli.go`; call the same broker services as the UI and direct unsupported Connect requests to the UI.
 - [ ] T032 [US4] Wire `serve` and all operator subcommands into the executable in `cmd/smartcar-broker/main.go`; ensure token secrets are printed only on creation and credentials are never accepted as command-line arguments.
 

@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"smartcar-broker/internal/broker"
 )
 
 const maxBootstrapRequestBytes = 4096
@@ -28,32 +30,91 @@ type bootstrapRequest struct {
 }
 
 type bootstrapResponse struct {
-	OK      bool   `json:"ok"`
-	Message string `json:"message,omitempty"`
+	OK          bool                    `json:"ok"`
+	Error       string                  `json:"error,omitempty"`
+	Message     string                  `json:"message,omitempty"`
+	Status      *operatorSocketStatus   `json:"status,omitempty"`
+	Vehicles    []operatorSocketVehicle `json:"vehicles,omitempty"`
+	Tokens      []operatorSocketToken   `json:"tokens,omitempty"`
+	TokenSecret string                  `json:"tokenSecret,omitempty"`
 }
 
-// BootstrapSocket accepts only the one-time operator credential initialization
-// operation. General operator command dispatch is implemented separately.
+type operatorSocketRequest struct {
+	Operation                 string `json:"operation"`
+	VehicleID                 string `json:"vehicleId"`
+	TokenID                   string `json:"tokenId"`
+	Label                     string `json:"label"`
+	FreshnessThresholdSeconds int64  `json:"freshnessThresholdSeconds"`
+	Password                  []byte `json:"password"`
+	Confirmation              []byte `json:"confirmation"`
+}
+
+type operatorSocketStatus struct {
+	ConnectionState           string `json:"connectionState"`
+	FreshnessThresholdSeconds int64  `json:"freshnessThresholdSeconds"`
+	LastFailure               string `json:"lastFailure,omitempty"`
+}
+
+type operatorSocketVehicle struct {
+	ID             string `json:"id"`
+	Make           string `json:"make,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Year           int    `json:"year,omitempty"`
+	PowertrainType string `json:"powertrainType,omitempty"`
+	Registered     bool   `json:"registered"`
+}
+
+type operatorSocketToken struct {
+	ID        string     `json:"id"`
+	Label     string     `json:"label"`
+	CreatedAt time.Time  `json:"createdAt"`
+	RevokedAt *time.Time `json:"revokedAt,omitempty"`
+}
+
+// OperatorSocketConfig supplies the shared broker services exposed through
+// the authenticated local operator socket.
+type OperatorSocketConfig struct {
+	DB       *sql.DB
+	Path     string
+	GroupID  int
+	Console  ConsoleAuthorizer
+	Vehicles VehicleDiscoverer
+	Now      func() time.Time
+}
+
+// BootstrapSocket serves authenticated operator commands over a protected
+// local Unix socket. The historical type name is retained for bootstrap API
+// compatibility.
 type BootstrapSocket struct {
 	listener   *net.UnixListener
 	db         *sql.DB
 	console    ConsoleAuthorizer
+	vehicles   VehicleDiscoverer
+	now        func() time.Time
 	path       string
 	socketInfo os.FileInfo
 	serving    atomic.Bool
 	closeOnce  sync.Once
 }
 
-// ListenBootstrapSocket creates a mode-0660 Unix socket in an existing
-// protected directory. Existing paths are never unlinked or overwritten.
+// ListenBootstrapSocket creates a bootstrap-capable protected socket. It is
+// retained for callers that do not need provider vehicle discovery.
 func ListenBootstrapSocket(db *sql.DB, path string, groupID int, console ConsoleAuthorizer) (*BootstrapSocket, error) {
-	if db == nil || console == nil {
-		return nil, errors.New("bootstrap socket requires a database and console authorizer")
+	return ListenOperatorSocket(OperatorSocketConfig{
+		DB: db, Path: path, GroupID: groupID, Console: console,
+	})
+}
+
+// ListenOperatorSocket creates a mode-0660 Unix socket in an existing
+// protected directory. Existing paths are never unlinked or overwritten.
+func ListenOperatorSocket(config OperatorSocketConfig) (*BootstrapSocket, error) {
+	if config.DB == nil || config.Console == nil {
+		return nil, errors.New("operator socket requires a database and console authorizer")
 	}
-	if groupID < 0 {
-		return nil, errors.New("bootstrap socket group ID must be non-negative")
+	if config.GroupID < 0 {
+		return nil, errors.New("operator socket group ID must be non-negative")
 	}
-	absolute, err := filepath.Abs(path)
+	absolute, err := filepath.Abs(config.Path)
 	if err != nil {
 		return nil, errors.New("invalid bootstrap socket path")
 	}
@@ -66,7 +127,7 @@ func ListenBootstrapSocket(db *sql.DB, path string, groupID int, console Console
 		return nil, errors.New("bootstrap socket path is too long")
 	}
 	parentInfo, err := os.Stat(parent)
-	if err != nil || !parentInfo.IsDir() || parentInfo.Mode().Perm()&0o002 != 0 {
+	if err != nil || !parentInfo.IsDir() || parentInfo.Mode().Perm()&0o022 != 0 {
 		return nil, errors.New("bootstrap socket parent directory is not protected")
 	}
 	if _, err := os.Lstat(absolute); err == nil {
@@ -88,19 +149,33 @@ func ListenBootstrapSocket(db *sql.DB, path string, groupID int, console Console
 		cleanup()
 		return nil, errors.New("could not secure bootstrap socket permissions")
 	}
-	if err := os.Chown(absolute, os.Geteuid(), groupID); err != nil {
+	if err := os.Chown(absolute, os.Geteuid(), config.GroupID); err != nil {
 		cleanup()
 		return nil, errors.New("could not secure bootstrap socket ownership")
 	}
 	info, err := os.Lstat(absolute)
-	if err != nil || info.Mode()&os.ModeSocket == 0 {
+	stat, statOK := func() (*syscall.Stat_t, bool) {
+		if err != nil || info == nil || info.Mode()&os.ModeSocket == 0 {
+			return nil, false
+		}
+		value, ok := info.Sys().(*syscall.Stat_t)
+		return value, ok
+	}()
+	if err != nil || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm() != 0o660 ||
+		!statOK || stat.Uid != uint32(os.Geteuid()) || stat.Gid != uint32(config.GroupID) {
 		cleanup()
 		return nil, errors.New("could not verify bootstrap socket")
 	}
+	now := config.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &BootstrapSocket{
 		listener:   listener,
-		db:         db,
-		console:    console,
+		db:         config.DB,
+		console:    config.Console,
+		vehicles:   config.Vehicles,
+		now:        now,
 		path:       absolute,
 		socketInfo: info,
 	}, nil
@@ -160,33 +235,321 @@ func (s *BootstrapSocket) handleConnection(ctx context.Context, conn *net.UnixCo
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	peer, err := unixPeerCredentials(conn)
 	if err != nil || s.console.AuthorizeConsole(ctx, peer) != nil {
-		writeBootstrapResponse(conn, bootstrapResponse{Message: "operator bootstrap requires an authorized local console"})
+		writeBootstrapResponse(conn, bootstrapResponse{
+			Error: "operator command requires an authorized physical local console",
+		})
 		return
 	}
 	payload, err := io.ReadAll(io.LimitReader(conn, maxBootstrapRequestBytes+1))
 	if err != nil || len(payload) == 0 || len(payload) > maxBootstrapRequestBytes {
-		writeBootstrapResponse(conn, bootstrapResponse{Message: "invalid operator bootstrap request"})
+		writeBootstrapResponse(conn, bootstrapResponse{Error: "invalid operator request"})
 		return
 	}
-	var request bootstrapRequest
+	var request operatorSocketRequest
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {
-		writeBootstrapResponse(conn, bootstrapResponse{Message: "invalid operator bootstrap request"})
+		writeBootstrapResponse(conn, bootstrapResponse{Error: "invalid operator request"})
 		return
 	}
 	defer clear(request.Password)
 	defer clear(request.Confirmation)
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		writeBootstrapResponse(conn, bootstrapResponse{Message: "invalid operator bootstrap request"})
+		writeBootstrapResponse(conn, bootstrapResponse{Error: "invalid operator request"})
 		return
 	}
-	if err := initializePasswordAuthorized(ctx, s.db, request.Password, request.Confirmation); err != nil {
-		writeBootstrapResponse(conn, bootstrapResponse{Message: publicBootstrapError(err)})
+	if request.Operation == "" && (len(request.Password) > 0 || len(request.Confirmation) > 0) {
+		request.Operation = "operator.init"
+	}
+	if !validOperatorSocketRequest(request) {
+		writeBootstrapResponse(conn, bootstrapResponse{Error: "invalid operator request"})
 		return
 	}
-	writeBootstrapResponse(conn, bootstrapResponse{OK: true})
+	writeBootstrapResponse(conn, s.dispatchOperatorRequest(ctx, request))
+}
+
+func validOperatorSocketRequest(request operatorSocketRequest) bool {
+	hasCredentials := len(request.Password) > 0 || len(request.Confirmation) > 0
+	switch request.Operation {
+	case "operator.init":
+		return request.VehicleID == "" && request.TokenID == "" && request.Label == "" &&
+			request.FreshnessThresholdSeconds == 0
+	case "status", "vehicles.list", "tokens.list", "connect":
+		return request.VehicleID == "" && request.TokenID == "" && request.Label == "" &&
+			request.FreshnessThresholdSeconds == 0 && !hasCredentials
+	case "vehicles.register", "vehicles.unregister":
+		return request.VehicleID != "" && request.TokenID == "" && request.Label == "" &&
+			request.FreshnessThresholdSeconds == 0 && !hasCredentials
+	case "tokens.create":
+		return request.VehicleID == "" && request.TokenID == "" && request.Label != "" &&
+			request.FreshnessThresholdSeconds == 0 && !hasCredentials
+	case "tokens.revoke":
+		return request.VehicleID == "" && request.TokenID != "" && request.Label == "" &&
+			request.FreshnessThresholdSeconds == 0 && !hasCredentials
+	case "settings.set":
+		return request.VehicleID == "" && request.TokenID == "" && request.Label == "" &&
+			request.FreshnessThresholdSeconds > 0 && !hasCredentials
+	default:
+		return false
+	}
+}
+
+func (s *BootstrapSocket) dispatchOperatorRequest(ctx context.Context, request operatorSocketRequest) bootstrapResponse {
+	switch request.Operation {
+	case "operator.init":
+		if len(request.Password) == 0 || len(request.Confirmation) == 0 {
+			return operatorSocketFailure("invalid_request")
+		}
+		if err := initializePasswordAuthorized(ctx, s.db, request.Password, request.Confirmation); err != nil {
+			return operatorSocketFailure(publicBootstrapError(err))
+		}
+		return bootstrapResponse{OK: true, Message: "operator credentials initialized"}
+
+	case "status":
+		return s.operatorStatus(ctx)
+
+	case "vehicles.list":
+		return s.listOperatorVehicles(ctx)
+
+	case "vehicles.register":
+		return s.registerOperatorVehicle(ctx, request.VehicleID)
+
+	case "vehicles.unregister":
+		return s.unregisterOperatorVehicle(ctx, request.VehicleID)
+
+	case "tokens.list":
+		tokens, err := broker.ListAppTokens(ctx, s.db)
+		if err != nil {
+			return operatorSocketFailure("storage_unavailable")
+		}
+		result := make([]operatorSocketToken, 0, len(tokens))
+		for _, token := range tokens {
+			result = append(result, operatorSocketToken{
+				ID: token.ID, Label: token.Label, CreatedAt: token.CreatedAt, RevokedAt: token.RevokedAt,
+			})
+		}
+		return bootstrapResponse{OK: true, Tokens: result}
+
+	case "tokens.create":
+		label, err := broker.NewAppTokenLabel(request.Label)
+		if err != nil {
+			return operatorSocketFailure("invalid_request")
+		}
+		token, secret, err := broker.CreateAppToken(ctx, s.db, label, s.now())
+		if err != nil {
+			return operatorSocketFailure("storage_unavailable")
+		}
+		return bootstrapResponse{
+			OK: true, Message: "application token created",
+			Tokens:      []operatorSocketToken{{ID: token.ID.String(), Label: token.Label.String(), CreatedAt: token.CreatedAt}},
+			TokenSecret: secret,
+		}
+
+	case "tokens.revoke":
+		id, err := broker.ParseAppTokenID(request.TokenID)
+		if err != nil {
+			return operatorSocketFailure("invalid_request")
+		}
+		if err := broker.RevokeAppToken(ctx, s.db, id, s.now()); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return operatorSocketFailure("not_found")
+			}
+			return operatorSocketFailure("storage_unavailable")
+		}
+		return bootstrapResponse{OK: true, Message: "application token revoked"}
+
+	case "settings.set":
+		threshold, err := broker.NewFreshnessThresholdSeconds(request.FreshnessThresholdSeconds)
+		if err != nil {
+			return operatorSocketFailure("invalid_request")
+		}
+		if err := broker.SetStartupRefreshThreshold(ctx, s.db, threshold); err != nil {
+			return operatorSocketFailure("storage_unavailable")
+		}
+		return s.operatorStatus(ctx)
+
+	case "connect":
+		return operatorSocketFailure("unsupported: Smartcar Connect is available only in the operator UI")
+
+	default:
+		return operatorSocketFailure("unsupported operator command")
+	}
+}
+
+func (s *BootstrapSocket) operatorStatus(ctx context.Context) bootstrapResponse {
+	status := operatorSocketStatus{ConnectionState: string(broker.ConnectionIncomplete)}
+	connection, err := broker.GetConnection(ctx, s.db)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return operatorSocketFailure("storage_unavailable")
+	}
+	if err == nil {
+		status.ConnectionState = string(connection.State)
+		status.LastFailure = string(connection.LastError)
+	}
+	settings, err := broker.GetStartupRefreshConfiguration(ctx, s.db)
+	if err != nil {
+		return operatorSocketFailure("storage_unavailable")
+	}
+	status.FreshnessThresholdSeconds = int64(settings.FreshnessThresholdSeconds)
+	if status.LastFailure == "" {
+		status.LastFailure = s.latestOperatorFailure(ctx)
+	}
+	managed, err := broker.ListRegisteredVehicles(ctx, s.db)
+	if err != nil {
+		return operatorSocketFailure("storage_unavailable")
+	}
+	vehicles := make([]operatorSocketVehicle, 0, len(managed))
+	for _, vehicle := range managed {
+		vehicles = append(vehicles, operatorSocketVehicle{
+			ID: vehicle.ProviderVehicleID.String(), Registered: true,
+		})
+	}
+	return bootstrapResponse{OK: true, Status: &status, Vehicles: vehicles}
+}
+
+func (s *BootstrapSocket) latestOperatorFailure(ctx context.Context) string {
+	for _, name := range []string{"startup_initialization", "vehicle_discovery", "vehicle_management"} {
+		scope, err := broker.ParseFailureScope(name)
+		if err != nil {
+			continue
+		}
+		failure, err := broker.GetFailure(ctx, s.db, scope)
+		if err == nil {
+			return string(failure.SanitizedCategory)
+		}
+	}
+	return ""
+}
+
+func (s *BootstrapSocket) listOperatorVehicles(ctx context.Context) bootstrapResponse {
+	connection, err := broker.GetConnection(ctx, s.db)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && connection.State != broker.ConnectionActive) {
+		return operatorSocketFailure("connection_inactive")
+	}
+	if err != nil {
+		return operatorSocketFailure("storage_unavailable")
+	}
+	if s.vehicles == nil {
+		return operatorSocketFailure("provider_unavailable")
+	}
+	vehicles, err := s.vehicles.ListVehicles(ctx, connection.ProviderUserID.String())
+	if err != nil {
+		s.recordOperatorFailure(ctx, "vehicle_discovery", broker.FailureProviderUnavailable)
+		return operatorSocketFailure("provider_unavailable")
+	}
+	registered, err := broker.ListRegisteredVehicles(ctx, s.db)
+	if err != nil {
+		return operatorSocketFailure("storage_unavailable")
+	}
+	registeredIDs := make(map[string]struct{}, len(registered))
+	for _, vehicle := range registered {
+		registeredIDs[vehicle.ProviderVehicleID.String()] = struct{}{}
+	}
+	result := make([]operatorSocketVehicle, 0, len(vehicles))
+	seen := make(map[string]struct{}, len(vehicles))
+	for _, vehicle := range vehicles {
+		id := vehicle.ID.String()
+		if _, err := broker.ParseVehicleID(id); err != nil || !validDiscoveredVehicle(vehicle) {
+			s.recordOperatorFailure(ctx, "vehicle_discovery", broker.FailureProviderInvalidData)
+			return operatorSocketFailure("provider_invalid_data")
+		}
+		if _, exists := seen[id]; exists {
+			s.recordOperatorFailure(ctx, "vehicle_discovery", broker.FailureProviderInvalidData)
+			return operatorSocketFailure("provider_invalid_data")
+		}
+		seen[id] = struct{}{}
+		_, isRegistered := registeredIDs[id]
+		result = append(result, operatorSocketVehicle{
+			ID: id, Make: vehicle.Make, Model: vehicle.Model, Year: vehicle.Year,
+			PowertrainType: vehicle.PowertrainType, Registered: isRegistered,
+		})
+	}
+	s.clearOperatorFailure(ctx, "vehicle_discovery")
+	return bootstrapResponse{OK: true, Vehicles: result}
+}
+
+func (s *BootstrapSocket) registerOperatorVehicle(ctx context.Context, rawID string) bootstrapResponse {
+	vehicleID, err := broker.ParseVehicleID(rawID)
+	if err != nil {
+		return operatorSocketFailure("invalid_request")
+	}
+	connection, err := broker.GetConnection(ctx, s.db)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && connection.State != broker.ConnectionActive) {
+		s.recordOperatorFailure(ctx, "vehicle_management", broker.FailureAuthenticationFailed)
+		return operatorSocketFailure("connection_inactive")
+	}
+	if err != nil {
+		return operatorSocketFailure("storage_unavailable")
+	}
+	if s.vehicles == nil {
+		return operatorSocketFailure("provider_unavailable")
+	}
+	vehicles, err := s.vehicles.ListVehicles(ctx, connection.ProviderUserID.String())
+	if err != nil {
+		s.recordOperatorFailure(ctx, "vehicle_management", broker.FailureProviderUnavailable)
+		return operatorSocketFailure("provider_unavailable")
+	}
+	connected := false
+	for _, vehicle := range vehicles {
+		if vehicle.ID == vehicleID && validDiscoveredVehicle(vehicle) {
+			connected = true
+			break
+		}
+	}
+	if !connected {
+		s.recordOperatorFailure(ctx, "vehicle_management", broker.FailureProviderInvalidData)
+		return operatorSocketFailure("vehicle_not_connected")
+	}
+	if _, err := broker.RegisterVehicle(ctx, s.db, connection.ID, vehicleID); err != nil {
+		s.recordOperatorFailure(ctx, "vehicle_management", broker.FailureStorageUnavailable)
+		return operatorSocketFailure("storage_unavailable")
+	}
+	s.clearOperatorFailure(ctx, "vehicle_management")
+	return bootstrapResponse{
+		OK: true, Message: "vehicle registered",
+		Vehicles: []operatorSocketVehicle{{ID: vehicleID.String(), Registered: true}},
+	}
+}
+
+func (s *BootstrapSocket) unregisterOperatorVehicle(ctx context.Context, rawID string) bootstrapResponse {
+	vehicleID, err := broker.ParseVehicleID(rawID)
+	if err != nil {
+		return operatorSocketFailure("invalid_request")
+	}
+	if _, err := broker.UnregisterVehicle(ctx, s.db, vehicleID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return operatorSocketFailure("not_found")
+		}
+		s.recordOperatorFailure(ctx, "vehicle_management", broker.FailureStorageUnavailable)
+		return operatorSocketFailure("storage_unavailable")
+	}
+	s.clearOperatorFailure(ctx, "vehicle_management")
+	return bootstrapResponse{
+		OK: true, Message: "vehicle unregistered",
+		Vehicles: []operatorSocketVehicle{{ID: vehicleID.String(), Registered: false}},
+	}
+}
+
+func (s *BootstrapSocket) recordOperatorFailure(ctx context.Context, scopeName string, category broker.FailureCategory) {
+	scope, err := broker.ParseFailureScope(scopeName)
+	if err != nil {
+		return
+	}
+	_ = broker.RecordFailure(ctx, s.db, broker.FailureState{
+		Scope: scope, SanitizedCategory: category, OccurredAt: s.now().UTC(),
+	})
+}
+
+func (s *BootstrapSocket) clearOperatorFailure(ctx context.Context, scopeName string) {
+	scope, err := broker.ParseFailureScope(scopeName)
+	if err == nil {
+		_ = broker.ClearFailure(ctx, s.db, scope)
+	}
+}
+
+func operatorSocketFailure(category string) bootstrapResponse {
+	return bootstrapResponse{Error: category}
 }
 
 func unixPeerCredentials(conn *net.UnixConn) (ConsolePeer, error) {
@@ -258,6 +621,9 @@ func BootstrapClient(ctx context.Context, path string, password, confirmation []
 		return errors.New("local operator socket returned an invalid response")
 	}
 	if !response.OK {
+		if response.Error != "" {
+			return errors.New(response.Error)
+		}
 		if response.Message == "" {
 			return errors.New("operator bootstrap failed")
 		}
