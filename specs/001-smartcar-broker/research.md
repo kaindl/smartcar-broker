@@ -1,6 +1,6 @@
 # Phase 0: Research and decisions
 
-Evidence checked 2026-11-25. This repository is a greenfield Spec Kit scaffold with no existing implementation or language manifest. The project is licensed under GPL-3.0-or-later.
+Initial evidence checked 2026-11-25. The project is licensed under GPL-3.0-or-later.
 
 ## Language and deployment
 
@@ -66,3 +66,16 @@ The selected SQLite module's own `LICENSE-3RD-PARTY.md` enumerates its complete 
 **Maintenance and security evidence:** `modernc.org/sqlite` v1.63.0 is its current latest-only supported release. Its [security policy](https://gitlab.com/cznic/sqlite/-/blob/master/SECURITY.md) documents private reporting, scope and response expectations, and describes two active maintainers; this is a maintenance concentration risk to monitor. `golang.org/x/crypto` is maintained in the Go project repository, with cryptographic changes receiving additional review ([repository guidance](https://go.googlesource.com/crypto/+/refs/tags/v0.59.0/README.md)). `govulncheck v1.10.0` against the vulnerability database updated 2026-11-24 found no known vulnerabilities in a harness importing the selected SQLite driver and only `golang.org/x/crypto/argon2`. The module-wide database scan likewise found no known findings for these selected versions. Go 1.26.8 itself did have standard-library advisories, so verification was performed with patched Go 1.26.11; do not deploy builds made with an unpatched Go toolchain.
 
 The full module graph was resolved with Go 1.26.11; checksums were verified with `go mod verify`. Review the module graph and vulnerability database again when versions change. This approval is limited to the exact versions above and does not approve any additional dependency.
+
+The completed daemon's dependency graph was checked against the exact versions
+above using `go list -m all`; `go mod verify` passed. With `CGO_ENABLED=0`,
+`go list -deps` identifies the linked third-party modules as
+`github.com/dustin/go-humanize v1.1.0`, `github.com/google/uuid v1.6.0`,
+`github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec`,
+`golang.org/x/crypto v0.59.0`, `golang.org/x/sys v0.50.0`,
+`modernc.org/libc v1.80.1`, `modernc.org/mathutil v1.7.1`,
+`modernc.org/memory v1.12.1`, and `modernc.org/sqlite v1.63.0`.
+The earlier vulnerability scan was performed on the dependency harness, not
+the finished daemon; rerun `govulncheck` against the finished application with
+a current vulnerability database and a patched Go toolchain before release.
+Distributors must include the applicable upstream license texts and notices.
