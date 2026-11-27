@@ -41,7 +41,23 @@ func (s fakeCLISocket) serve(response map[string]any) {
 			if err := json.NewDecoder(bufio.NewReader(connection)).Decode(&request); err != nil {
 				return
 			}
-			_ = json.NewEncoder(connection).Encode(response)
+			reply := make(map[string]any, len(response))
+			for key, value := range response {
+				reply[key] = value
+			}
+			if response["ok"] == true {
+				switch request["operation"] {
+				case "vehicles.unregister":
+					reply["vehicles"] = []map[string]any{{"id": request["vehicleId"], "registered": false}}
+				case "tokens.revoke":
+					reply["message"] = "application token revoked"
+				case "settings.set":
+					reply["status"] = map[string]any{
+						"connectionState": "active", "freshnessThresholdSeconds": request["freshnessThresholdSeconds"],
+					}
+				}
+			}
+			_ = json.NewEncoder(connection).Encode(reply)
 		}(connection)
 	}
 }

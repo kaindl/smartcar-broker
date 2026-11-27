@@ -19,13 +19,19 @@ func clientAPIHandler(db *sql.DB, now func() time.Time) http.Handler {
 }
 
 func main() {
-	if len(os.Args) != 2 || os.Args[1] != "serve" {
-		fmt.Fprintln(os.Stderr, "operator CLI wiring is not yet available")
-		os.Exit(1)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := runServer(ctx, os.Getenv); err != nil {
+	var err error
+	if len(os.Args) == 2 && os.Args[1] == "serve" {
+		err = runServer(ctx, os.Getenv)
+	} else {
+		socketPath := os.Getenv("SMARTCAR_BROKER_SOCKET")
+		if socketPath == "" {
+			socketPath = operatorSocketPath
+		}
+		err = runCLI(ctx, os.Args[1:], socketPath, os.Stdin, os.Stdout, os.Stderr)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
