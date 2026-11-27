@@ -40,17 +40,18 @@ paths:
                   VEHICLE_ERROR: '#/components/schemas/VehicleErrorEvent'
       responses:
         '200':
-          description: Event acknowledged, or signed VERIFY challenge response.
+          description: Empty acknowledgement for vehicle events, or signed VERIFY challenge response.
           content:
             application/json:
               schema:
                 type: object
+                required: [challenge]
                 properties:
                   challenge: {type: string, description: HMAC-SHA256 hex for VERIFY only}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
-        '413': {description: Request exceeds size limit}
-        '503': {description: Storage unavailable; event not acknowledged}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /api/v1/vehicles:
     get:
       operationId: listManagedVehicles
@@ -72,7 +73,7 @@ paths:
                       properties:
                         id: {type: string}
         '401': {$ref: '#/components/responses/Unauthorized'}
-        '503': {description: Storage unavailable}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /api/v1/vehicles/{vehicleId}/raw:
     parameters:
       - $ref: '#/components/parameters/VehicleId'
@@ -100,7 +101,7 @@ paths:
                         description: Original complete Smartcar JSON event, or null when no_data.
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '503': {description: Storage or freshness configuration unavailable}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /api/v1/vehicles/{vehicleId}/evcc:
     parameters:
       - $ref: '#/components/parameters/VehicleId'
@@ -129,19 +130,21 @@ paths:
                       chargeLimitPercent: {$ref: '#/components/schemas/NumberSignal'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '503': {description: Storage or freshness configuration unavailable}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /ui:
     get:
       operationId: operatorDashboard
       security: [{operatorSession: []}]
       responses:
-        '200': {description: 'HTML dashboard with status, provider-discovered vehicles, registration controls, tokens and settings'}
+        '200': {description: 'HTML dashboard with status, provider-discovered vehicles, registration controls, tokens and settings', content: {text/html: {schema: {type: string}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /ui/login:
     get:
       operationId: loginPage
       responses:
-        '200': {description: HTML login page; unavailable before CLI initialization}
+        '200': {description: HTML login page; login requires prior CLI initialization, content: {text/html: {schema: {type: string}}}}
+        '503': {$ref: '#/components/responses/Unavailable'}
     post:
       operationId: login
       description: >-
@@ -159,28 +162,34 @@ paths:
                 password: {type: string, format: password}
                 csrf: {type: string}
       responses:
-        '303': {description: Login successful; session cookie issued}
+        '303': {description: Login successful; session cookie issued, headers: {Location: {schema: {type: string}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '429': {description: Login throttled}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /ui/logout:
     post:
       operationId: logout
       security: [{operatorSession: []}]
       requestBody: {$ref: '#/components/requestBodies/CsrfForm'}
       responses:
-        '303': {description: Session invalidated}
+        '303': {description: Session invalidated, headers: {Location: {schema: {type: string}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /ui/connect:
     post:
       operationId: startConnect
       security: [{operatorSession: []}]
       requestBody: {$ref: '#/components/requestBodies/CsrfForm'}
       responses:
-        '303': {description: Redirect browser to Smartcar Connect with session-bound one-time state}
+        '303': {description: Redirect browser to Smartcar Connect with session-bound one-time state, headers: {Location: {schema: {type: string}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /ui/connect/callback:
     get:
       operationId: connectCallback
@@ -201,30 +210,32 @@ paths:
           name: error_description
           schema: {type: string}
       responses:
-        '303': {description: Callback processed; redirect to dashboard with resulting state}
+        '303': {description: Callback processed; redirect to dashboard with resulting state, headers: {Location: {schema: {type: string}}}, content: {text/html: {schema: {type: string}}}}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /ui/vehicles/register:
     post:
       operationId: registerVehicle
       security: [{operatorSession: []}]
       requestBody: {$ref: '#/components/requestBodies/VehicleForm'}
       responses:
-        '303': {description: Vehicle registered}
+        '303': {description: Redirect to dashboard with success or sanitized failure status, headers: {Location: {schema: {type: string}}}}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '503': {description: Provider or storage unavailable}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /ui/vehicles/unregister:
     post:
       operationId: unregisterVehicle
       security: [{operatorSession: []}]
       requestBody: {$ref: '#/components/requestBodies/VehicleForm'}
       responses:
-        '303': {description: Vehicle unregistered}
+        '303': {description: Redirect to dashboard with success or sanitized failure status, headers: {Location: {schema: {type: string}}}}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /ui/tokens/create:
     post:
       operationId: createToken
@@ -238,13 +249,13 @@ paths:
               required: [csrf, label]
               properties:
                 csrf: {type: string}
-                label: {type: string, minLength: 1, maxLength: 100}
+                label: {type: string, minLength: 1, maxLength: 100, description: Printable label of at most 100 UTF-8 bytes after trimming}
       responses:
-        '200': {description: HTML page showing token secret once; no-store}
+        '200': {description: HTML page showing token secret once; no-store, content: {text/html: {schema: {type: string}}}}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '503': {description: Storage unavailable}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /ui/tokens/revoke:
     post:
       operationId: revokeToken
@@ -260,12 +271,12 @@ paths:
                 csrf: {type: string}
                 tokenId: {type: string}
       responses:
-        '303': {description: Token revoked}
+        '303': {description: Token revoked, headers: {Location: {schema: {type: string}}}}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '404': {description: Token not found}
-        '503': {description: Storage unavailable}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /ui/settings:
     post:
       operationId: updateSettings
@@ -287,11 +298,11 @@ paths:
                 csrf: {type: string}
                 freshnessSeconds: {type: integer, minimum: 1, default: 300, description: Startup freshness threshold in seconds (default 5 minutes)}
       responses:
-        '303': {description: Valid settings persisted}
+        '303': {description: Valid settings persisted, headers: {Location: {schema: {type: string}}}}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '503': {description: Storage unavailable}
+        '503': {$ref: '#/components/responses/Unavailable'}
 components:
   securitySchemes:
     appToken: {type: http, scheme: bearer}
@@ -323,10 +334,13 @@ components:
               csrf: {type: string}
               vehicleId: {type: string}
   responses:
-    BadRequest: {description: 'Invalid structure, values, callback state or CSRF input'}
-    Unauthorized: {description: Missing or invalid authentication}
-    Forbidden: {description: Invalid CSRF or insufficient operator authorization}
-    NotFound: {description: Vehicle not registered}
+    BadRequest: {description: 'Invalid structure, values or callback state', content: {text/plain: {schema: {type: string}}}}
+    Unauthorized: {description: Missing or invalid authentication, content: {text/plain: {schema: {type: string}}}}
+    Forbidden: {description: Invalid CSRF or insufficient operator authorization, content: {text/plain: {schema: {type: string}}}}
+    NotFound: {description: Vehicle or token not found, content: {text/plain: {schema: {type: string}}}}
+    TooLarge: {description: Request exceeds size limit, content: {text/plain: {schema: {type: string}}}}
+    TooManyRequests: {description: Login throttled, content: {text/plain: {schema: {type: string}}}}
+    Unavailable: {description: Service unavailable, content: {text/plain: {schema: {type: string}}}}
   schemas:
     Observation:
       type: object

@@ -103,6 +103,48 @@ func decodeAPIObject(t *testing.T, response *httptest.ResponseRecorder) map[stri
 	return result
 }
 
+func assertObservationContract(t *testing.T, result map[string]any, status string) {
+	t.Helper()
+	for _, field := range []string{"vehicleId", "status", "observedAt", "ageSeconds", "stale", "lastFailure"} {
+		if _, ok := result[field]; !ok {
+			t.Errorf("observation missing required field %s", field)
+		}
+	}
+	if _, ok := result["vehicleId"].(string); !ok || result["status"] != status {
+		t.Errorf("invalid observation identity or status: %#v", result)
+	}
+	if status == "available" {
+		value, ok := result["observedAt"].(string)
+		if !ok {
+			t.Error("available observation has no timestamp")
+		} else if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
+			t.Errorf("invalid observation timestamp: %v", err)
+		}
+		if age, ok := result["ageSeconds"].(float64); !ok || age < 0 || age != float64(int64(age)) {
+			t.Errorf("invalid observation age: %v", result["ageSeconds"])
+		}
+		if _, ok := result["stale"].(bool); !ok {
+			t.Errorf("invalid observation stale flag: %v", result["stale"])
+		}
+	} else if result["observedAt"] != nil || result["ageSeconds"] != nil || result["stale"] != nil {
+		t.Error("no-data observation has fabricated metadata")
+	}
+	if failure := result["lastFailure"]; failure != nil {
+		object, ok := failure.(map[string]any)
+		if !ok {
+			t.Error("failure is not an object")
+			return
+		}
+		category, categoryOK := object["category"].(string)
+		at, atOK := object["at"].(string)
+		if !categoryOK || category == "" || !atOK {
+			t.Error("invalid failure fields")
+		} else if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
+			t.Errorf("invalid failure timestamp: %v", err)
+		}
+	}
+}
+
 func TestClientAPIVehicleListAndNoDataResponses(t *testing.T) {
 	api := newClientAPIContract(t)
 	list := api.get("/api/v1/vehicles", api.token)
@@ -126,6 +168,10 @@ func TestClientAPIVehicleListAndNoDataResponses(t *testing.T) {
 		t.Fatalf("raw no-data response returned status %d: %s", raw.Code, raw.Body.String())
 	}
 	rawResult := decodeAPIObject(t, raw)
+	assertObservationContract(t, rawResult, "no_data")
+	if _, ok := rawResult["payload"]; !ok {
+		t.Error("raw response omitted required payload")
+	}
 	if rawResult["status"] != "no_data" || rawResult["payload"] != nil || rawResult["vehicleId"] != "vehicle-1" {
 		t.Fatalf("unexpected raw no-data response: %#v", rawResult)
 	}
@@ -138,6 +184,12 @@ func TestClientAPIVehicleListAndNoDataResponses(t *testing.T) {
 		t.Fatalf("evcc no-data response returned status %d: %s", evcc.Code, evcc.Body.String())
 	}
 	evccResult := decodeAPIObject(t, evcc)
+	assertObservationContract(t, evccResult, "no_data")
+	for _, field := range []string{"chargeLevelPercent", "rangeKm", "charging", "chargeLimitPercent"} {
+		if _, ok := evccResult[field]; !ok {
+			t.Errorf("evcc response omitted required field %s", field)
+		}
+	}
 	if evccResult["status"] != "no_data" || evccResult["chargeLevelPercent"] != nil ||
 		evccResult["rangeKm"] != nil || evccResult["charging"] != nil || evccResult["chargeLimitPercent"] != nil {
 		t.Fatalf("unexpected evcc no-data response: %#v", evccResult)
@@ -181,12 +233,30 @@ func TestClientAPIStaleRawAndEvccResponses(t *testing.T) {
 	`, observed, observed); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := api.db.Exec(`
+		INSERT INTO signal_projections(
+			vehicle_id, signal_code, validated_value, unit, provider_retrieval_time,
+			broker_observed_time, source, error
+		) VALUES('vehicle-1', 'charge-ischarging', 'true', '', ?, ?, 'webhook', NULL)
+	`, observed, observed); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := broker.ParseFailureScope("vehicle:vehicle-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broker.RecordFailure(context.Background(), api.db, broker.FailureState{
+		Scope: scope, SanitizedCategory: broker.FailureProviderUnavailable, OccurredAt: api.now,
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	rawResponse := api.get("/api/v1/vehicles/vehicle-1/raw", api.token)
 	if rawResponse.Code != http.StatusOK {
 		t.Fatalf("stale raw response returned status %d: %s", rawResponse.Code, rawResponse.Body.String())
 	}
 	rawResult := decodeAPIObject(t, rawResponse)
+	assertObservationContract(t, rawResult, "available")
 	if rawResult["status"] != "available" || rawResult["stale"] != true || rawResult["ageSeconds"] != float64(360) {
 		t.Fatalf("stale raw metadata is incorrect: %#v", rawResult)
 	}
@@ -204,8 +274,27 @@ func TestClientAPIStaleRawAndEvccResponses(t *testing.T) {
 		t.Fatalf("stale evcc response returned status %d: %s", evccResponse.Code, evccResponse.Body.String())
 	}
 	evccResult := decodeAPIObject(t, evccResponse)
+	assertObservationContract(t, evccResult, "available")
 	signal, ok := evccResult["chargeLevelPercent"].(map[string]any)
 	if !ok || signal["value"] != 81.5 || signal["stale"] != true || evccResult["status"] != "available" {
 		t.Fatalf("stale evcc projection is incorrect: %#v", evccResult)
+	}
+	if signal["source"] != "webhook" || signal["ageSeconds"] != float64(360) {
+		t.Fatalf("invalid signal metadata: %#v", signal)
+	}
+	if at, ok := signal["observedAt"].(string); !ok {
+		t.Fatal("signal observation timestamp missing")
+	} else if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
+		t.Fatalf("invalid signal timestamp: %v", err)
+	}
+	charging, ok := evccResult["charging"].(map[string]any)
+	if !ok || charging["value"] != true || charging["source"] != "webhook" ||
+		charging["ageSeconds"] != float64(360) || charging["stale"] != true {
+		t.Fatalf("invalid boolean signal metadata: %#v", charging)
+	}
+	if at, ok := charging["observedAt"].(string); !ok {
+		t.Fatal("charging observation timestamp missing")
+	} else if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
+		t.Fatalf("invalid charging timestamp: %v", err)
 	}
 }

@@ -160,7 +160,7 @@ description: "Dependency-ordered implementation tasks for Smartcar Broker"
 
 **Purpose**: Validate the complete implementation, design contracts, license gate, and operator acceptance guide.
 
-- [ ] T045 [P] Validate every HTTP operation and response/error schema against `specs/001-smartcar-broker/contracts/openapi.yaml` and the contract tests in `tests/contract/openapi_contract_test.go`; update the OpenAPI document if implementation details require a contract change.
+- [X] T045 [P] Validate every HTTP operation and response/error schema against `specs/001-smartcar-broker/contracts/openapi.yaml` and the contract tests in `tests/contract/openapi_contract_test.go`; update the OpenAPI document if implementation details require a contract change.
 - [X] T046 [P] Complete an implementation-time dependency and distribution review for all entries in `go.mod`, record exact versions, transitive licenses, compatibility with `GPL-3.0-or-later`, maintenance/security evidence, and alternatives in `specs/001-smartcar-broker/research.md`, and remove any dependency that fails the constitution's gate.
 - [ ] T047 Run `go test ./...`, `go test -race ./...`, contract/integration suites, and the OpenAPI validator; record results and any environment limitations in `specs/001-smartcar-broker/quickstart.md`.
 - [ ] T048 Execute the end-to-end onboarding, restart, polling-isolation, authentication, listener-boundary, and performance scenarios in `specs/001-smartcar-broker/quickstart.md`; record measured outcomes without logging credentials or raw vehicle payloads.
