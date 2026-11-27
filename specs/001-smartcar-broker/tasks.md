@@ -100,7 +100,7 @@ description: "Dependency-ordered implementation tasks for Smartcar Broker"
 ### Tests for User Story 4
 
 - [X] T028 [P] [US4] Write CLI contract tests for status, vehicle list/register/unregister, token list/create/revoke, freshness settings, readable failures, one-time token display, and the unsupported Connect command in `tests/contract/cli_contract_test.go`; confirm expected failures before implementation.
-- [ ] T029 [P] [US4] Write CLI/socket integration tests for direct socket access, peer credentials, physical-console validation, noninteractive/SSH denial, and UI/CLI state parity in `tests/integration/cli_operator_test.go`.
+- [X] T029 [P] [US4] Write CLI/socket integration tests for direct socket access, peer credentials, physical-console validation, noninteractive/SSH denial, and UI/CLI state parity in `tests/integration/cli_operator_test.go`.
 
 ### Implementation for User Story 4
 
