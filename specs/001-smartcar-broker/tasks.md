@@ -121,7 +121,7 @@ description: "Dependency-ordered implementation tasks for Smartcar Broker"
 ### Tests for User Story 5
 
 - [X] T033 [P] [US5] Write listener contract tests for independent defaults/configuration, required private API addresses, all-family webhook defaults, multiple IPv4/IPv6 binds, TLS certificate isolation, and all-or-fail startup in `tests/contract/listener_contract_test.go`; confirm expected failures before implementation.
-- [ ] T034 [P] [US5] Write listener integration tests for public webhook versus private API/UI reachability, trusted TLS termination, and startup failure on a single failed bind in `tests/integration/listener_boundary_test.go`.
+- [X] T034 [P] [US5] Write listener integration tests for public webhook versus private API/UI reachability, trusted TLS termination, and startup failure on a single failed bind in `tests/integration/listener_boundary_test.go`.
 
 ### Implementation for User Story 5
 
