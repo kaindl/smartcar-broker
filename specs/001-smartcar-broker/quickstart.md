@@ -6,7 +6,7 @@ pass. Record the test environment and results against each success criterion.
 
 ## Prerequisites and setup
 
-- Linux host with physical local console, Go 1.25+ and writable persistent storage. Only one broker instance uses the database.
+- Linux host with physical local console, Go 1.26+ and writable persistent storage. Use a patched Go toolchain; only one broker instance uses the database.
 - Smartcar application with simulated vehicle, appropriate permissions/signals and v4 webhook; provider application ID, client secret and management token stored in owner-restricted secret files, not shell history, source or command-line arguments. Configure the provider's dashboard with the public HTTPS webhook URL and private HTTPS Connect redirect URI. The browser must reach the latter; Smartcar must accept its registered URI.
 - Firewall or TLS termination exposes only `/webhooks/smartcar` on the public listener. Bind UI/client API on a private interface; arrange private TLS. Allow local Unix socket only to broker administrators. No tunnel is required in production. For isolated tests, use a local fake provider and test certificates.
 - Configure and persist the startup freshness threshold; its default is 5 minutes.
@@ -79,3 +79,12 @@ Listener conformance tests must cover the webhook's default IPv4/IPv6 all-interf
 7. From outside the configured private network verify API, UI and callback are unreachable; from Smartcar verify public webhook is reachable. Time at least 100 cached reads and accepted deliveries in the target environment: at least 95% of reads <1 second, and 95% of valid accepted deliveries visible in <5 seconds. Independently measure an unassisted simulator onboarding and cached retrieval under 10 minutes.
 
 See [HTTP contract](contracts/openapi.yaml) for response shapes and [data model](data-model.md) for timestamp, ordering, and retention semantics. Never publish actual secrets or vehicle payloads in test logs.
+
+## Automated validation results
+
+On Linux with Go 1.26.8, `go test ./...`, `go test -race ./...`, the separate
+contract and integration suites, and `openapi-spec-validator` all passed.
+The checks used the local toolchain and dependency cache with `GOPROXY=off`.
+An earlier environment lacked C development headers and the OpenAPI validator;
+these were available for the passing run. As noted in [research.md](research.md),
+use a patched Go toolchain for deployment.
