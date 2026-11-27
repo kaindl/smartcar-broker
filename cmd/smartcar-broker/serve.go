@@ -23,6 +23,7 @@ import (
 	"smartcar-broker/internal/operator"
 	"smartcar-broker/internal/server"
 	"smartcar-broker/internal/smartcar"
+	"smartcar-broker/internal/startup"
 	"smartcar-broker/internal/storage"
 )
 
@@ -75,6 +76,22 @@ func newHTTPHandlers(db *sql.DB, managementToken string, connect *broker.Connect
 	private.Handle("/ui", ui)
 	private.Handle("/ui/", ui)
 	return webhook, private
+}
+
+func initializeStartup(ctx context.Context, db *sql.DB, provider startup.SignalProvider, report io.Writer) error {
+	runner, err := startup.NewRunner(startup.Config{DB: db, Provider: provider})
+	if err != nil {
+		return err
+	}
+	err = runner.Run(ctx)
+	if errors.Is(err, startup.ErrRefreshIncomplete) {
+		_, err = fmt.Fprintln(report, "startup refresh incomplete; see operator failure status")
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("startup initialization: %w", err)
+	}
+	return nil
 }
 
 func runServer(ctx context.Context, getenv func(string) string) error {
@@ -166,6 +183,9 @@ func runServer(ctx context.Context, getenv func(string) string) error {
 	}
 	defer socket.Close()
 
+	if err := initializeStartup(ctx, db, provider, os.Stderr); err != nil {
+		return err
+	}
 	webhook, private := newHTTPHandlers(db, string(managementToken), connect, provider)
 	runContext, cancel := context.WithCancel(ctx)
 	defer cancel()

@@ -45,6 +45,12 @@ remain inside the private-network boundary. Enforce isolation with firewall,
 routing and trusted-terminator configuration, independently of bearer-token
 and operator authentication.
 
+After restoring durable state and binding listeners, the daemon performs one
+startup refresh before serving requests. Provider failures are recorded in
+operator failure status and reported without provider details; cached data is
+retained and the service continues. Initialization or storage errors prevent
+the daemon from serving.
+
 ## Automated contract and integration checks
 
 From repository root, after implementation and dependency license approval:

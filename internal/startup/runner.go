@@ -35,6 +35,9 @@ type Runner struct {
 
 var errSignalsUnavailable = errors.New("startup signals are unavailable")
 
+// ErrRefreshIncomplete indicates provider failures were recorded successfully.
+var ErrRefreshIncomplete = errors.New("startup refresh incomplete")
+
 func NewRunner(config Config) (*Runner, error) {
 	if config.DB == nil || config.Provider == nil {
 		return nil, errors.New("startup runner requires storage and a provider")
@@ -76,7 +79,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		return errors.New("startup initialization requires an active provider connection")
 	}
 
-	var failures error
+	failed := false
 	failureCategory := broker.FailureProviderUnavailable
 	for _, vehicle := range vehicles {
 		// Eligibility uses ManagedVehicle.registered and latestCachedDataObservationTime
@@ -85,11 +88,11 @@ func (r *Runner) Run(ctx context.Context) error {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return errors.Join(failures, err)
+			return err
 		}
 		projections, fetchErr := r.provider.FetchSignals(ctx, connection.ProviderUserID.String(), vehicle.ProviderVehicleID.String())
 		if err := ctx.Err(); err != nil {
-			return errors.Join(failures, err)
+			return err
 		}
 		category := "provider_unavailable"
 		if fetchErr == nil {
@@ -101,10 +104,10 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 		if fetchErr != nil {
 			if err := storage.RecordStartupFailure(ctx, r.db, vehicle.ProviderVehicleID.String(), vehicle.RegistrationGeneration, r.now().UTC(), category); err != nil {
-				return errors.Join(failures, fmt.Errorf("record startup failure: %w", err))
+				return fmt.Errorf("record startup failure: %w", err)
 			}
 			failureCategory = broker.FailureCategory(category)
-			failures = errors.Join(failures, fmt.Errorf("startup refresh failed for vehicle %s: %s", vehicle.ProviderVehicleID.String(), category))
+			failed = true
 			continue
 		}
 		records := make([]storage.SignalProjectionRecord, 0, len(projections))
@@ -130,28 +133,34 @@ func (r *Runner) Run(ctx context.Context) error {
 		// Commit rechecks ManagedVehicle.registrationGeneration.
 		matched, err := storage.PersistStartupRefresh(ctx, r.db, vehicle.ProviderVehicleID.String(), vehicle.RegistrationGeneration, started, records)
 		if err != nil {
-			return errors.Join(failures, fmt.Errorf("persist startup refresh: %w", err))
+			return fmt.Errorf("persist startup refresh: %w", err)
 		}
 		if matched && partialFailure != "" {
 			if err := storage.RecordStartupFailure(ctx, r.db, vehicle.ProviderVehicleID.String(), vehicle.RegistrationGeneration, r.now().UTC(), string(partialFailure)); err != nil {
-				return errors.Join(failures, fmt.Errorf("record partial startup failure: %w", err))
+				return fmt.Errorf("record partial startup failure: %w", err)
 			}
 			failureCategory = partialFailure
-			failures = errors.Join(failures, fmt.Errorf("startup refresh partially failed for vehicle %s: %s", vehicle.ProviderVehicleID.String(), partialFailure))
+			failed = true
 		}
 	}
 	scope, err := broker.ParseFailureScope("startup_initialization")
 	if err != nil {
-		return errors.Join(failures, err)
+		return err
 	}
-	if failures != nil {
+	if failed {
 		err = broker.RecordFailure(ctx, r.db, broker.FailureState{
 			Scope: scope, SanitizedCategory: failureCategory, OccurredAt: r.now().UTC(),
 		})
 	} else {
 		err = broker.ClearFailure(ctx, r.db, scope)
 	}
-	return errors.Join(failures, err)
+	if err != nil {
+		return err
+	}
+	if failed {
+		return ErrRefreshIncomplete
+	}
+	return nil
 }
 
 func startupEligible(now time.Time, observed *time.Time, thresholdSeconds int64) bool {

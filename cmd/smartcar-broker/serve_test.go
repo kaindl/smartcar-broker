@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,7 +16,125 @@ import (
 	"time"
 
 	"smartcar-broker/internal/broker"
+	"smartcar-broker/internal/storage"
 )
+
+type startupTestProvider struct {
+	calls int
+	fetch func(string) ([]broker.SignalProjection, error)
+}
+
+func (p *startupTestProvider) FetchSignals(_ context.Context, _, vehicle string) ([]broker.SignalProjection, error) {
+	p.calls++
+	return p.fetch(vehicle)
+}
+
+func TestInitializeStartupReportsProviderFailureAndKeepsCachedData(t *testing.T) {
+	db, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "broker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`INSERT INTO connections
+		(id,state,provider_user_id,application_id_reference,client_secret_reference,management_token_reference,redirect_uri)
+		VALUES ('primary','active','user','file:/app','file:/secret','file:/management','https://broker.example/ui/connect/callback')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour).UnixMilli()
+	_, err = db.Exec(`INSERT INTO managed_vehicles
+		(provider_vehicle_id,connection_id,registered,registration_generation,latest_cached_data_observation_time)
+		VALUES ('vehicle','primary',1,1,?)`, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &startupTestProvider{fetch: func(string) ([]broker.SignalProjection, error) {
+		return nil, errors.New("sensitive provider details")
+	}}
+	var report bytes.Buffer
+	if err := initializeStartup(context.Background(), db, provider, &report); err != nil {
+		t.Fatalf("provider failure must not prevent service: %v", err)
+	}
+	if provider.calls != 1 || report.String() != "startup refresh incomplete; see operator failure status\n" {
+		t.Fatalf("unexpected calls or report: %d %q", provider.calls, report.String())
+	}
+	var observed int64
+	var category string
+	if err := db.QueryRow(`SELECT latest_cached_data_observation_time FROM managed_vehicles WHERE provider_vehicle_id='vehicle'`).Scan(&observed); err != nil || observed != old {
+		t.Fatalf("cached observation changed: %d, %v", observed, err)
+	}
+	if err := db.QueryRow(`SELECT sanitized_category FROM failure_states WHERE scope='startup_initialization'`).Scan(&category); err != nil || category != "provider_unavailable" {
+		t.Fatalf("startup failure not recorded: %q, %v", category, err)
+	}
+}
+
+func TestInitializeStartupRejectsStorageFailure(t *testing.T) {
+	db, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "broker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	provider := &startupTestProvider{fetch: func(string) ([]broker.SignalProjection, error) {
+		t.Fatal("provider called after storage failure")
+		return nil, nil
+	}}
+	var report bytes.Buffer
+	if err := initializeStartup(context.Background(), db, provider, &report); err == nil {
+		t.Fatal("storage failure must prevent service")
+	}
+	if report.Len() != 0 {
+		t.Fatalf("storage failure reported as a recoverable provider failure: %q", report.String())
+	}
+}
+
+func TestInitializeStartupFetchesEligibleVehicle(t *testing.T) {
+	db, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "broker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`INSERT INTO connections
+		(id,state,provider_user_id,application_id_reference,client_secret_reference,management_token_reference,redirect_uri)
+		VALUES ('primary','active','user','file:/app','file:/secret','file:/management','https://broker.example/ui/connect/callback')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`INSERT INTO managed_vehicles
+		(provider_vehicle_id,connection_id,registered,registration_generation)
+		VALUES ('vehicle','primary',1,1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &startupTestProvider{fetch: func(vehicle string) ([]broker.SignalProjection, error) {
+		id, err := broker.ParseVehicleID(vehicle)
+		if err != nil {
+			return nil, err
+		}
+		code, err := broker.ParseSignalCode("tractionbattery-stateofcharge")
+		if err != nil {
+			return nil, err
+		}
+		value, err := broker.ParseValidatedValue([]byte("50"))
+		if err != nil {
+			return nil, err
+		}
+		return []broker.SignalProjection{{VehicleID: id, SignalCode: code, ValidatedValue: &value,
+			Unit: "percent", BrokerObservedTime: time.Now().UTC(), Source: broker.SignalSourceStartupRefresh}}, nil
+	}}
+	var report bytes.Buffer
+	if err := initializeStartup(context.Background(), db, provider, &report); err != nil {
+		t.Fatal(err)
+	}
+	var value string
+	if err := db.QueryRow(`SELECT validated_value FROM signal_projections WHERE vehicle_id='vehicle'`).Scan(&value); err != nil || value != "50" {
+		t.Fatalf("startup data not persisted: %q, %v", value, err)
+	}
+	if provider.calls != 1 || report.Len() != 0 {
+		t.Fatalf("unexpected calls or report: %d %q", provider.calls, report.String())
+	}
+}
 
 func TestDaemonHTTPRouteSeparation(t *testing.T) {
 	webhook, private := newHTTPHandlers(nil, "fixture-management-token", nil, nil)
