@@ -1,6 +1,8 @@
 # Validation quickstart
 
-This is a **future implementation validation guide**. The repository currently has no Go application; the commands below are acceptance targets, not claims that they already pass. Record the test environment and results against each success criterion.
+This is an implementation validation guide. The broker is under development; the
+commands and scenarios below are acceptance targets, not claims that they already
+pass. Record the test environment and results against each success criterion.
 
 ## Prerequisites and setup
 
@@ -9,6 +11,39 @@ This is a **future implementation validation guide**. The repository currently h
 - Firewall or TLS termination exposes only `/webhooks/smartcar` on the public listener. Bind UI/client API on a private interface; arrange private TLS. Allow local Unix socket only to broker administrators. No tunnel is required in production. For isolated tests, use a local fake provider and test certificates.
 - Configure and persist the startup freshness threshold; its default is 5 minutes.
 - Install an OpenAPI 3.0 validator approved for the environment, such as `openapi-spec-validator`, without adding it as a project runtime dependency.
+
+## Listener and daemon configuration
+
+`smartcar-broker serve` reads these environment settings:
+
+- `SMARTCAR_BROKER_WEBHOOK_PORT` and `SMARTCAR_BROKER_API_PORT` are required.
+- `SMARTCAR_BROKER_WEBHOOK_ADDRESSES` is a comma-separated list of IP addresses;
+  omit it to listen on all available IPv4 and IPv6 interfaces.
+  `SMARTCAR_BROKER_API_ADDRESSES` is required and must list explicit,
+  non-wildcard IP addresses for the private network.
+- Each interface independently requires `SMARTCAR_BROKER_WEBHOOK_TLS_CERT` and
+  `SMARTCAR_BROKER_WEBHOOK_TLS_KEY`, or `SMARTCAR_BROKER_API_TLS_CERT` and
+  `SMARTCAR_BROKER_API_TLS_KEY`. Paths identify PEM certificate and key files.
+  Alternatively, set the respective `SMARTCAR_BROKER_WEBHOOK_TRUSTED_TERMINATOR`
+  or `SMARTCAR_BROKER_API_TRUSTED_TERMINATOR` to `true` for plaintext traffic
+  exclusively behind an operator-configured HTTPS terminator. This flag does
+  not authenticate the terminator or enforce firewall rules: restrict direct
+  listener access to the trusted terminator with network controls.
+- Set `SMARTCAR_BROKER_DATABASE` to the persistent database path.
+  `SMARTCAR_BROKER_SOCKET` defaults to `/run/smartcar-broker/operator.sock`;
+  its parent directory must already exist and not be group/world-writable.
+  `SMARTCAR_BROKER_OPERATOR_GROUP_ID` optionally sets the socket group ID.
+- Set `SMARTCAR_BROKER_APPLICATION_ID_FILE`,
+  `SMARTCAR_BROKER_CLIENT_SECRET_FILE`, and
+  `SMARTCAR_BROKER_MANAGEMENT_TOKEN_FILE` to absolute paths of regular,
+  broker-owned files inaccessible to group and other users. Set
+  `SMARTCAR_BROKER_REDIRECT_URI` to the registered private HTTPS URL ending in
+  `/ui/connect/callback`.
+
+The webhook listener exposes only the webhook path; the API/UI listener must
+remain inside the private-network boundary. Enforce isolation with firewall,
+routing and trusted-terminator configuration, independently of bearer-token
+and operator authentication.
 
 ## Automated contract and integration checks
 
