@@ -108,7 +108,22 @@ func TestStartupRestartPreservesFreshnessAndNewerWebhookObservations(t *testing.
 	if !reflect.DeepEqual(provider.calls, []string{"empty-vehicle", "vehicle-integration"}) {
 		t.Fatalf("unexpected startup calls: %v", provider.calls)
 	}
-	verifySignalProjection(t, db, "90", now.Add(-time.Second).UnixMilli(), "")
+	var value, source string
+	var retrievedAt int64
+	if err := db.QueryRow(`SELECT validated_value, source, provider_retrieval_time FROM signal_projections
+		WHERE vehicle_id='vehicle-integration' AND signal_code='tractionbattery-stateofcharge'`).Scan(&value, &source, &retrievedAt); err != nil {
+		t.Fatal(err)
+	}
+	if value != "90" || source != "webhook" || retrievedAt != now.Add(-time.Second).UnixMilli() {
+		t.Fatalf("older startup data overwrote the newer webhook: value=%s source=%s time=%d", value, source, retrievedAt)
+	}
+	var observedAt int64
+	if err := db.QueryRow(`SELECT latest_cached_data_observation_time FROM managed_vehicles WHERE provider_vehicle_id='vehicle-integration'`).Scan(&observedAt); err != nil {
+		t.Fatal(err)
+	}
+	if observedAt != now.Add(-time.Second).UnixMilli() {
+		t.Fatalf("ignored older startup signal changed observation time: %d", observedAt)
+	}
 	api := clientapi.NewRoutes(db, func() time.Time { return now })
 	for _, tt := range []struct {
 		path string

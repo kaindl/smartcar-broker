@@ -159,3 +159,35 @@ func TestStartupRechecksRegistrationGenerationBeforeCommit(t *testing.T) {
 		t.Fatalf("stale registration result was persisted: count=%d, error=%v", count, err)
 	}
 }
+
+func TestStartupReportsPartialSignalErrorsWithoutDiscardingValidData(t *testing.T) {
+	db := startupContractDB(t)
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	addStartupVehicle(t, db, "car", true, nil)
+	provider := &startupContractProvider{fetch: func(_ context.Context, id string) ([]broker.SignalProjection, error) {
+		valid := startupTestProjection(t, id, now)
+		code, err := broker.ParseSignalCode("tractionbattery-range")
+		if err != nil {
+			t.Fatal(err)
+		}
+		invalid := broker.SignalProjection{
+			VehicleID: valid.VehicleID, SignalCode: code, Unit: "km",
+			BrokerObservedTime: now, Source: broker.SignalSourceStartupRefresh, Error: broker.FailureProviderInvalidData,
+		}
+		return []broker.SignalProjection{valid, invalid}, nil
+	}}
+	runner, err := startup.NewRunner(startup.Config{DB: db, Provider: provider, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Run(context.Background()); err == nil {
+		t.Fatal("partial signal failure was not reported")
+	}
+	var value, failure string
+	if err := db.QueryRow(`SELECT validated_value FROM signal_projections WHERE vehicle_id='car' AND signal_code='tractionbattery-stateofcharge'`).Scan(&value); err != nil || value != "50" {
+		t.Fatalf("valid signal was lost: %q, %v", value, err)
+	}
+	if err := db.QueryRow(`SELECT sanitized_category FROM failure_states WHERE scope='vehicle:car'`).Scan(&failure); err != nil || failure != "provider_invalid_data" {
+		t.Fatalf("partial failure was not recorded: %q, %v", failure, err)
+	}
+}

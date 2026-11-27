@@ -30,6 +30,31 @@ var webhookProjectionDefinitions = map[string]projectionDefinition{
 	"charge-chargelimits":           {valueField: "activeLimit", unit: "percent", kind: projectionNumber},
 }
 
+// ValidateStartupProjection checks a typed provider result before it reaches
+// durable storage. The broker supplies the vehicle ID and observation time.
+func ValidateStartupProjection(vehicleID VehicleID, projection SignalProjection) error {
+	definition, ok := webhookProjectionDefinitions[projection.SignalCode.String()]
+	if !ok || vehicleID.IsZero() || projection.VehicleID != vehicleID ||
+		projection.Source != SignalSourceStartupRefresh || projection.Unit != definition.unit {
+		return errors.New("startup signal has an invalid identity, source, or unit")
+	}
+	if projection.BrokerObservedTime.IsZero() || projection.BrokerObservedTime.Before(time.Unix(0, 0)) ||
+		(projection.ProviderRetrievalTime != nil && projection.ProviderRetrievalTime.Before(time.Unix(0, 0))) {
+		return errors.New("startup signal has an invalid observation time")
+	}
+	if projection.Error != "" {
+		if _, err := ParseFailureCategory(string(projection.Error)); err != nil || projection.ValidatedValue != nil {
+			return errors.New("startup signal has an invalid error")
+		}
+		return nil
+	}
+	if projection.ValidatedValue == nil ||
+		!validProjectionValue(projection.ValidatedValue.Bytes(), definition.kind, projection.SignalCode.String()) {
+		return errors.New("startup signal has an invalid value")
+	}
+	return nil
+}
+
 // ProjectWebhookSignals extracts only the documented core telemetry fields
 // from an authenticated VEHICLE_STATE event. Invalid individual signal values
 // are omitted without modifying the original event JSON.

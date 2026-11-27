@@ -1,0 +1,177 @@
+// Package startup performs the broker's one-time startup initialization.
+package startup
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"time"
+
+	"smartcar-broker/internal/broker"
+	"smartcar-broker/internal/storage"
+)
+
+// SignalProvider retrieves supported telemetry for one provider vehicle.
+type SignalProvider interface {
+	FetchSignals(context.Context, string, string) ([]broker.SignalProjection, error)
+}
+
+// Config contains the durable state and provider for one broker start.
+type Config struct {
+	DB       *sql.DB
+	Provider SignalProvider
+	Now      func() time.Time
+}
+
+// Runner selects and initializes eligible vehicles at most once.
+type Runner struct {
+	db       *sql.DB
+	provider SignalProvider
+	now      func() time.Time
+	started  atomic.Bool
+}
+
+func NewRunner(config Config) (*Runner, error) {
+	if config.DB == nil || config.Provider == nil {
+		return nil, errors.New("startup runner requires storage and a provider")
+	}
+	if config.Now == nil {
+		config.Now = time.Now
+	}
+	return &Runner{db: config.DB, provider: config.Provider, now: config.Now}, nil
+}
+
+// Run performs one initialization pass, then cannot be invoked again.
+func (r *Runner) Run(ctx context.Context) error {
+	if r == nil || ctx == nil || r.db == nil || r.provider == nil {
+		return errors.New("startup initialization requires a runner and context")
+	}
+	if !r.started.CompareAndSwap(false, true) {
+		return errors.New("startup initialization has already run")
+	}
+	started := r.now().UTC()
+	if started.IsZero() || started.Before(time.Unix(0, 0)) {
+		return errors.New("startup initialization has an invalid clock")
+	}
+	settings, err := broker.GetStartupRefreshConfiguration(ctx, r.db)
+	if err != nil {
+		return err
+	}
+	vehicles, err := broker.ListRegisteredVehicles(ctx, r.db)
+	if err != nil {
+		return err
+	}
+	if len(vehicles) == 0 {
+		return nil
+	}
+	connection, err := broker.GetConnection(ctx, r.db)
+	if err != nil {
+		return err
+	}
+	if connection.State != broker.ConnectionActive {
+		return errors.New("startup initialization requires an active provider connection")
+	}
+
+	var failures error
+	failureCategory := broker.FailureProviderUnavailable
+	for _, vehicle := range vehicles {
+		// Eligibility uses ManagedVehicle.registered and latestCachedDataObservationTime
+		// with StartupRefreshConfiguration.freshnessThresholdSeconds.
+		if !startupEligible(started, vehicle.LatestCachedDataObservationTime, int64(settings.FreshnessThresholdSeconds)) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failures, err)
+		}
+		projections, fetchErr := r.provider.FetchSignals(ctx, connection.ProviderUserID.String(), vehicle.ProviderVehicleID.String())
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failures, err)
+		}
+		category := "provider_unavailable"
+		if fetchErr == nil {
+			category = "provider_invalid_data"
+			fetchErr = validateProjections(vehicle.ProviderVehicleID, projections)
+		}
+		if fetchErr != nil {
+			if err := storage.RecordStartupFailure(ctx, r.db, vehicle.ProviderVehicleID.String(), vehicle.RegistrationGeneration, r.now().UTC(), category); err != nil {
+				return errors.Join(failures, fmt.Errorf("record startup failure: %w", err))
+			}
+			failureCategory = broker.FailureCategory(category)
+			failures = errors.Join(failures, fmt.Errorf("startup refresh failed for vehicle %s: %s", vehicle.ProviderVehicleID.String(), category))
+			continue
+		}
+		records := make([]storage.SignalProjectionRecord, 0, len(projections))
+		partialFailure := false
+		for _, projection := range projections {
+			record := storage.SignalProjectionRecord{
+				SignalCode: projection.SignalCode.String(), Unit: projection.Unit,
+				ProviderRetrievalTime: projection.ProviderRetrievalTime,
+				BrokerObservedTime:    projection.BrokerObservedTime,
+				Source:                string(projection.Source), Error: string(projection.Error),
+			}
+			if projection.ValidatedValue != nil {
+				record.ValidatedValue = projection.ValidatedValue.Bytes()
+			}
+			if projection.Error != "" {
+				partialFailure = true
+			}
+			records = append(records, record)
+		}
+		// Commit rechecks ManagedVehicle.registrationGeneration.
+		matched, err := storage.PersistStartupRefresh(ctx, r.db, vehicle.ProviderVehicleID.String(), vehicle.RegistrationGeneration, started, records)
+		if err != nil {
+			return errors.Join(failures, fmt.Errorf("persist startup refresh: %w", err))
+		}
+		if matched && partialFailure {
+			if err := storage.RecordStartupFailure(ctx, r.db, vehicle.ProviderVehicleID.String(), vehicle.RegistrationGeneration, r.now().UTC(), "provider_invalid_data"); err != nil {
+				return errors.Join(failures, fmt.Errorf("record partial startup failure: %w", err))
+			}
+			failureCategory = broker.FailureProviderInvalidData
+			failures = errors.Join(failures, fmt.Errorf("startup refresh partially failed for vehicle %s: provider_invalid_data", vehicle.ProviderVehicleID.String()))
+		}
+	}
+	scope, err := broker.ParseFailureScope("startup_initialization")
+	if err != nil {
+		return errors.Join(failures, err)
+	}
+	if failures != nil {
+		err = broker.RecordFailure(ctx, r.db, broker.FailureState{
+			Scope: scope, SanitizedCategory: failureCategory, OccurredAt: r.now().UTC(),
+		})
+	} else {
+		err = broker.ClearFailure(ctx, r.db, scope)
+	}
+	return errors.Join(failures, err)
+}
+
+func startupEligible(now time.Time, observed *time.Time, thresholdSeconds int64) bool {
+	if observed == nil {
+		return true
+	}
+	seconds := now.Unix() - observed.Unix()
+	return seconds > thresholdSeconds || (seconds == thresholdSeconds && now.Nanosecond() > observed.Nanosecond())
+}
+
+func validateProjections(vehicleID broker.VehicleID, projections []broker.SignalProjection) error {
+	seen := make(map[string]bool, len(projections))
+	validValues := 0
+	for _, projection := range projections {
+		if err := broker.ValidateStartupProjection(vehicleID, projection); err != nil {
+			return err
+		}
+		code := projection.SignalCode.String()
+		if seen[code] {
+			return errors.New("startup response contains duplicate signals")
+		}
+		seen[code] = true
+		if projection.ValidatedValue != nil {
+			validValues++
+		}
+	}
+	if validValues == 0 {
+		return errors.New("startup response contains no valid signals")
+	}
+	return nil
+}

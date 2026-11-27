@@ -165,15 +165,17 @@ func PersistNotification(ctx context.Context, db *sql.DB, record NotificationRec
 				return fmt.Errorf("update raw notification snapshot: %w", err)
 			}
 			if _, err := tx.ExecContext(ctx, `
-				UPDATE managed_vehicles SET latest_cached_data_observation_time = ?
+				UPDATE managed_vehicles SET latest_cached_data_observation_time = CASE
+					WHEN latest_cached_data_observation_time IS NULL OR latest_cached_data_observation_time < ?
+					THEN ? ELSE latest_cached_data_observation_time END
 				WHERE provider_vehicle_id = ? AND registered = 1
-			`, receivedAt, record.VehicleID); err != nil {
+			`, receivedAt, receivedAt, record.VehicleID); err != nil {
 				return fmt.Errorf("update cached notification observation time: %w", err)
 			}
 		}
 		if record.ProcessingState == "accepted" {
 			for _, projection := range record.Projections {
-				if err := persistSignalProjection(ctx, tx, record.VehicleID, projection); err != nil {
+				if _, err := persistSignalProjection(ctx, tx, record.VehicleID, projection); err != nil {
 					return err
 				}
 			}
@@ -241,16 +243,16 @@ func validateSignalProjectionRecord(projection SignalProjectionRecord) error {
 	return nil
 }
 
-func persistSignalProjection(ctx context.Context, tx *sql.Tx, vehicleID string, projection SignalProjectionRecord) error {
+func persistSignalProjection(ctx context.Context, tx *sql.Tx, vehicleID string, projection SignalProjectionRecord) (bool, error) {
 	brokerObserved, err := notificationMillis(projection.BrokerObservedTime)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var providerRetrieved any
 	if projection.ProviderRetrievalTime != nil {
 		value, err := notificationMillis(*projection.ProviderRetrievalTime)
 		if err != nil {
-			return err
+			return false, err
 		}
 		providerRetrieved = value
 	}
@@ -262,9 +264,10 @@ func persistSignalProjection(ctx context.Context, tx *sql.Tx, vehicleID string, 
 	if projection.Error != "" {
 		sanitizedError = projection.Error
 	}
+	var result sql.Result
 	var execErr error
 	if projection.Error != "" {
-		_, execErr = tx.ExecContext(ctx, `
+		result, execErr = tx.ExecContext(ctx, `
 			INSERT INTO signal_projections (
 				vehicle_id, signal_code, validated_value, unit, provider_retrieval_time,
 				broker_observed_time, source, error
@@ -276,7 +279,7 @@ func persistSignalProjection(ctx context.Context, tx *sql.Tx, vehicleID string, 
 			      COALESCE(signal_projections.provider_retrieval_time, signal_projections.broker_observed_time)
 		`, vehicleID, projection.SignalCode, projection.Unit, providerRetrieved, brokerObserved, projection.Source, sanitizedError)
 	} else {
-		_, execErr = tx.ExecContext(ctx, `
+		result, execErr = tx.ExecContext(ctx, `
 			INSERT INTO signal_projections (
 				vehicle_id, signal_code, validated_value, unit, provider_retrieval_time,
 				broker_observed_time, source, error
@@ -294,9 +297,13 @@ func persistSignalProjection(ctx context.Context, tx *sql.Tx, vehicleID string, 
 		`, vehicleID, projection.SignalCode, validatedValue, projection.Unit, providerRetrieved, brokerObserved, projection.Source)
 	}
 	if execErr != nil {
-		return fmt.Errorf("persist signal projection: %w", execErr)
+		return false, fmt.Errorf("persist signal projection: %w", execErr)
 	}
-	return nil
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check persisted signal projection: %w", err)
+	}
+	return affected > 0, nil
 }
 
 func updateProviderFailure(ctx context.Context, tx *sql.Tx, vehicleID string, rawJSON []byte, occurredAt int64) error {
@@ -319,11 +326,7 @@ func updateProviderFailure(ctx context.Context, tx *sql.Tx, vehicleID string, ra
 			hasActiveError = true
 		}
 	}
-	scope := "vehicle:" + vehicleID
-	if len(scope) > 120 {
-		digest := sha256.Sum256([]byte(vehicleID))
-		scope = "vehicle:sha256:" + hex.EncodeToString(digest[:])
-	}
+	scope := VehicleFailureScope(vehicleID)
 	if !hasActiveError {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM failure_states WHERE scope = ?`, scope); err != nil {
 			return fmt.Errorf("clear resolved provider failure: %w", err)
@@ -341,6 +344,17 @@ func updateProviderFailure(ctx context.Context, tx *sql.Tx, vehicleID string, ra
 		return fmt.Errorf("persist sanitized provider failure: %w", err)
 	}
 	return nil
+}
+
+// VehicleFailureScope returns the bounded failure key used by webhook and
+// startup-refresh failures for the same vehicle.
+func VehicleFailureScope(vehicleID string) string {
+	scope := "vehicle:" + vehicleID
+	if len(scope) > 120 {
+		digest := sha256.Sum256([]byte(vehicleID))
+		scope = "vehicle:sha256:" + hex.EncodeToString(digest[:])
+	}
+	return scope
 }
 
 func notificationMillis(value time.Time) (int64, error) {

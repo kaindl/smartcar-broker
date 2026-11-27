@@ -2,9 +2,7 @@ package clientapi
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
@@ -12,6 +10,7 @@ import (
 	"time"
 
 	"smartcar-broker/internal/broker"
+	"smartcar-broker/internal/storage"
 )
 
 type apiRoutes struct {
@@ -328,11 +327,7 @@ func observationAge(now, observedAt time.Time, threshold int64) (int64, bool, er
 }
 
 func lastVehicleFailure(ctx context.Context, db *sql.DB, vehicleID string) (*failureResponse, error) {
-	scope := "vehicle:" + vehicleID
-	if len(scope) > 120 {
-		digest := sha256.Sum256([]byte(vehicleID))
-		scope = "vehicle:sha256:" + hex.EncodeToString(digest[:])
-	}
+	scope := storage.VehicleFailureScope(vehicleID)
 	var category string
 	var occurredAt int64
 	err := db.QueryRowContext(ctx, `
