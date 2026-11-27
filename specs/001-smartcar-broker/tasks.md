@@ -142,7 +142,7 @@ description: "Dependency-ordered implementation tasks for Smartcar Broker"
 ### Tests for User Story 3
 
 - [X] T038 [P] [US3] Write startup contract tests for no-cache initial fetches, strict freshness comparison, registration-generation rechecks, exactly-once-per-start behavior, failure retention, and no post-initialization/read-triggered polling in `tests/contract/startup_contract_test.go`; confirm expected failures before implementation.
-- [ ] T039 [P] [US3] Write token/settings UI contract tests for token secret display exactly once, revoke behavior, CSRF/operator authorization, positive persisted freshness values, default 300 seconds, and sanitized failures in `tests/contract/operator_tokens_settings_contract_test.go`.
+- [X] T039 [P] [US3] Write token/settings UI contract tests for token secret display exactly once, revoke behavior, CSRF/operator authorization, positive persisted freshness values, default 300 seconds, and sanitized failures in `tests/contract/operator_tokens_settings_contract_test.go`.
 - [ ] T040 [P] [US3] Write startup restart integration tests for threshold persistence, startup-only provider calls, mixed webhook/refresh observations, unregistered in-flight work, and startup-only evcc data in `tests/integration/startup_refresh_test.go`.
 
 ### Implementation for User Story 3
