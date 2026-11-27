@@ -2,19 +2,27 @@ package integration_test
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"smartcar-broker/internal/broker"
+	"smartcar-broker/internal/clientapi"
+	"smartcar-broker/internal/ingress"
 	"smartcar-broker/internal/operator"
 	"smartcar-broker/internal/smartcar"
+	"smartcar-broker/internal/startup"
 )
 
 type integrationConsoleAuthorizer struct {
@@ -47,6 +55,182 @@ func (p integrationConnectProvider) VerifyConnection(context.Context, string) er
 
 func (p integrationConnectProvider) ListVehicles(context.Context, string) ([]smartcar.Vehicle, error) {
 	return p.vehicles, p.listErr
+}
+
+func TestFakeProviderOnboardingRestartAndRevocation(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "acceptance.db")
+	db := openWebhookIntegrationDB(t, path)
+	password := []byte("integration operator password")
+	if err := operator.InitializePassword(ctx, db, password, password, operator.ConsolePeer{}, integrationConsoleAuthorizer{}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	login, err := operator.Login(ctx, db, password, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vehicleID, err := broker.ParseVehicleID("vehicle-integration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := integrationConnectProvider{vehicles: []smartcar.Vehicle{{
+		ID: vehicleID, Make: "Fixture", Model: "Fixture", Year: 2024, PowertrainType: "BEV", Mode: "simulated",
+	}}}
+	appRef, _ := broker.ParseSecretReference("file:/app")
+	clientRef, _ := broker.ParseSecretReference("file:/secret")
+	managementRef, _ := broker.ParseSecretReference("file:/management")
+	redirect, _ := broker.ParseRedirectURI("https://broker.example.invalid/ui/connect/callback")
+	connect, err := broker.NewConnectService(broker.ConnectConfig{
+		DB: db, Provider: provider, ApplicationIDReference: appRef, ClientSecretReference: clientRef,
+		ManagementTokenReference: managementRef, RedirectURI: redirect, Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui := operator.NewUIRoutes(operator.UIConfig{DB: db, Connect: connect, Vehicles: provider, Now: func() time.Time { return now }})
+	uiRequest := func(method, path string, form url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+		if form == nil {
+			form = url.Values{}
+		}
+		if method == http.MethodPost {
+			form.Set("csrf", login.CSRFToken)
+		}
+		request := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.AddCookie(&http.Cookie{Name: "broker_session", Value: login.SessionID})
+		response := httptest.NewRecorder()
+		ui.ServeHTTP(response, request)
+		return response
+	}
+	start := uiRequest(http.MethodPost, "/ui/connect", nil)
+	if start.Code != http.StatusSeeOther {
+		t.Fatalf("connect start returned %d", start.Code)
+	}
+	location, err := url.Parse(start.Header().Get("Location"))
+	if err != nil || location.Query().Get("state") == "" {
+		t.Fatalf("connect redirect missing state: %v", err)
+	}
+	callback := "/ui/connect/callback?state=" + url.QueryEscape(location.Query().Get("state")) + "&user_id=provider-user-integration"
+	if response := uiRequest(http.MethodGet, callback, nil); response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/ui?connection=active" {
+		t.Fatalf("connect callback did not activate connection: %d", response.Code)
+	}
+	if response := uiRequest(http.MethodPost, "/ui/vehicles/register", url.Values{"vehicleId": {vehicleID.String()}}); response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/ui?vehicle=registered" {
+		t.Fatalf("registration failed: %d", response.Code)
+	}
+	if response := uiRequest(http.MethodPost, "/ui/settings", url.Values{"freshnessSeconds": {"600"}}); response.Code != http.StatusSeeOther {
+		t.Fatalf("settings update failed: %d", response.Code)
+	}
+	created := uiRequest(http.MethodPost, "/ui/tokens/create", url.Values{"label": {"acceptance"}})
+	secret := regexp.MustCompile(`scb_[A-Za-z0-9_-]+`).FindString(created.Body.String())
+	if created.Code != http.StatusOK || secret == "" {
+		t.Fatal("token creation failed")
+	}
+	webhook := ingress.NewWebhookHandler(ingress.WebhookConfig{
+		ManagementToken: integrationManagementToken, Store: ingress.SQLiteNotificationStore{DB: db},
+		Now: func() time.Time { return now },
+	})
+	verify := `{"eventId":"verify-acceptance","eventType":"VERIFY","data":{"challenge":"acceptance-challenge"},"meta":{"version":"4.0","webhookId":"webhook-acceptance","deliveryId":"delivery-acceptance","deliveredAt":"2026-11-26T12:00:00Z"}}`
+	verified := sendIntegrationWebhook(webhook, verify)
+	var challenge struct {
+		Challenge string `json:"challenge"`
+	}
+	mac := hmac.New(sha256.New, []byte(integrationManagementToken))
+	_, _ = mac.Write([]byte("acceptance-challenge"))
+	if err := json.Unmarshal(verified.Body.Bytes(), &challenge); verified.Code != http.StatusOK || err != nil || challenge.Challenge != hex.EncodeToString(mac.Sum(nil)) {
+		t.Fatalf("signed verification failed: status=%d error=%v", verified.Code, err)
+	}
+	invalidWebhook := httptest.NewRequest(http.MethodPost, "/webhooks/smartcar", strings.NewReader(verify))
+	invalidWebhook.Header.Set("SC-Signature", "invalid")
+	invalidResponse := httptest.NewRecorder()
+	webhook.ServeHTTP(invalidResponse, invalidWebhook)
+	if invalidResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid signature returned %d", invalidResponse.Code)
+	}
+	if response := sendIntegrationWebhook(webhook, integrationEvent("acceptance-event", 1, "preserved")); response.Code != http.StatusOK {
+		t.Fatalf("webhook failed: %d", response.Code)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(601 * time.Second)
+	db = openWebhookIntegrationDB(t, path)
+	settings, err := broker.GetStartupRefreshConfiguration(ctx, db)
+	if err != nil || settings.FreshnessThresholdSeconds != 600 {
+		t.Fatalf("settings did not survive restart: %v", err)
+	}
+	refresh := &startupIntegrationProvider{fetch: func(_ context.Context, id string) ([]broker.SignalProjection, error) {
+		return []broker.SignalProjection{integrationStartupProjection(t, id, "80", now, now)}, nil
+	}}
+	runner, err := startup.NewRunner(startup.Config{DB: db, Provider: refresh, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Run(ctx); err != nil || len(refresh.calls) != 1 {
+		t.Fatalf("startup refresh failed or ran unexpectedly: calls=%d, error=%v", len(refresh.calls), err)
+	}
+	api := clientapi.NewRoutes(db, func() time.Time { return now })
+	get := func(path, token string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		api.ServeHTTP(response, request)
+		return response
+	}
+	raw := get("/api/v1/vehicles/vehicle-integration/raw", secret)
+	var snapshot struct {
+		Payload struct {
+			EventID string `json:"eventId"`
+			Data    struct {
+				Unknown struct {
+					Value string `json:"value"`
+				} `json:"unknown"`
+			} `json:"data"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(raw.Body.Bytes(), &snapshot); raw.Code != http.StatusOK || err != nil || snapshot.Payload.EventID != "acceptance-event" || snapshot.Payload.Data.Unknown.Value != "preserved" {
+		t.Fatalf("cached raw data did not survive restart: status=%d error=%v", raw.Code, err)
+	}
+	evcc := get("/api/v1/vehicles/vehicle-integration/evcc", secret)
+	if evcc.Code != http.StatusOK || !strings.Contains(evcc.Body.String(), `"source":"startup_refresh"`) || len(refresh.calls) != 1 {
+		t.Fatal("startup projection missing or cached read triggered a refresh")
+	}
+	now = now.Add(time.Hour)
+	if response := get("/api/v1/vehicles/vehicle-integration/raw", secret); response.Code != http.StatusOK || len(refresh.calls) != 1 {
+		t.Fatal("elapsed time or a cached read triggered a provider refresh")
+	}
+	for _, invalid := range []string{"", "invalid"} {
+		if response := get("/api/v1/vehicles/vehicle-integration/raw", invalid); response.Code != http.StatusUnauthorized {
+			t.Fatalf("missing or invalid token returned %d", response.Code)
+		}
+	}
+	tokens, err := broker.ListAppTokens(ctx, db)
+	if err != nil || len(tokens) != 1 {
+		t.Fatalf("token did not survive restart: %v", err)
+	}
+	ui = operator.NewUIRoutes(operator.UIConfig{DB: db, Vehicles: provider, Now: func() time.Time { return now }})
+	bearerOnly := httptest.NewRequest(http.MethodGet, "/ui", nil)
+	bearerOnly.Header.Set("Authorization", "Bearer "+secret)
+	bearerResponse := httptest.NewRecorder()
+	ui.ServeHTTP(bearerResponse, bearerOnly)
+	if bearerResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("app token authenticated operator UI: %d", bearerResponse.Code)
+	}
+	if response := uiRequest(http.MethodPost, "/ui/vehicles/unregister", url.Values{"vehicleId": {vehicleID.String()}}); response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/ui?vehicle=unregistered" {
+		t.Fatalf("unregistration failed: %d", response.Code)
+	}
+	if response := get("/api/v1/vehicles/vehicle-integration/raw", secret); response.Code != http.StatusNotFound {
+		t.Fatalf("unregistered vehicle remained visible: %d", response.Code)
+	}
+	if response := uiRequest(http.MethodPost, "/ui/tokens/revoke", url.Values{"tokenId": {tokens[0].ID}}); response.Code != http.StatusSeeOther {
+		t.Fatalf("revocation returned %d", response.Code)
+	}
+	if response := get("/api/v1/vehicles/vehicle-integration/raw", secret); response.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked token returned %d", response.Code)
+	}
 }
 
 func TestConnectCallbackAuthorizationAndStateFailures(t *testing.T) {

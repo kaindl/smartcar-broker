@@ -88,3 +88,18 @@ The checks used the local toolchain and dependency cache with `GOPROXY=off`.
 An earlier environment lacked C development headers and the OpenAPI validator;
 these were available for the passing run. As noted in [research.md](research.md),
 use a patched Go toolchain for deployment.
+
+## Acceptance results
+
+The in-process fake-provider scenario passed Connect, vehicle registration,
+signed webhook verification and delivery, settings persistence, restart,
+startup refresh, cached reads, token revocation and unregister isolation.
+Other integration tests cover listener boundaries, failure retention and
+in-flight unregister behavior. In one run of 100 accepted deliveries and cached
+reads, read p95 was 186.967 microseconds and delivery-to-visible p95 was
+666.154 microseconds.
+
+These in-process results do not establish target-deployment performance or
+replace simulator onboarding, physical-console and deployed network checks.
+Provider credential paths were not fully configured and the session had no
+interactive terminal. Those live checks and measurements remain outstanding.

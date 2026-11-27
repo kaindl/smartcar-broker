@@ -7,14 +7,17 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sort"
 	"testing"
 	"time"
 
 	"smartcar-broker/internal/broker"
+	"smartcar-broker/internal/clientapi"
 	"smartcar-broker/internal/ingress"
 	"smartcar-broker/internal/storage"
 )
@@ -108,6 +111,59 @@ func sendIntegrationWebhook(handler http.Handler, body string) *httptest.Respons
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
+}
+
+func TestFakeProviderCachedReadAndDeliveryLatency(t *testing.T) {
+	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "latency.db"))
+	initializeRegisteredIntegrationVehicle(t, db)
+	label, err := broker.NewAppTokenLabel("latency-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := broker.CreateAppToken(context.Background(), db, label, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	webhook := ingress.NewWebhookHandler(ingress.WebhookConfig{
+		ManagementToken: integrationManagementToken,
+		Store:           ingress.SQLiteNotificationStore{DB: db},
+	})
+	api := clientapi.NewRoutes(db, nil)
+	const samples = 100
+	reads := make([]time.Duration, 0, samples)
+	deliveries := make([]time.Duration, 0, samples)
+	for i := 1; i <= samples; i++ {
+		eventID := fmt.Sprintf("latency-event-%d", i)
+		start := time.Now()
+		if response := sendIntegrationWebhook(webhook, integrationEvent(eventID, uint64(i), "fixture")); response.Code != http.StatusOK {
+			t.Fatalf("delivery returned %d", response.Code)
+		}
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/vehicles/vehicle-integration/raw", nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		readStart := time.Now()
+		api.ServeHTTP(response, request)
+		reads = append(reads, time.Since(readStart))
+		deliveries = append(deliveries, time.Since(start))
+		if response.Code != http.StatusOK {
+			t.Fatalf("cached read returned %d", response.Code)
+		}
+		var result struct {
+			Payload struct {
+				EventID string `json:"eventId"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || result.Payload.EventID != eventID {
+			t.Fatalf("accepted delivery was not visible: %v", err)
+		}
+	}
+	sort.Slice(reads, func(i, j int) bool { return reads[i] < reads[j] })
+	sort.Slice(deliveries, func(i, j int) bool { return deliveries[i] < deliveries[j] })
+	read95, delivery95 := reads[94], deliveries[94]
+	t.Logf("in-process fake-provider samples=%d: read p95=%s, delivery-to-visible p95=%s", samples, read95, delivery95)
+	if read95 >= time.Second || delivery95 >= 5*time.Second {
+		t.Fatalf("in-process p95 thresholds not met")
+	}
 }
 
 func TestWebhookCacheOrderingDeduplicationRestartAndFailureRetention(t *testing.T) {
