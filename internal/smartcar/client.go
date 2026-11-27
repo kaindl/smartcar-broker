@@ -261,11 +261,18 @@ func (c *Client) applicationToken(ctx context.Context) (string, error) {
 }
 
 func (c *Client) getJSON(ctx context.Context, endpoint, accessToken string, destination any) error {
+	return c.getScopedJSON(ctx, endpoint, accessToken, "", destination)
+}
+
+func (c *Client) getScopedJSON(ctx context.Context, endpoint, accessToken, userID string, destination any) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return errors.New("could not create Smartcar API request")
 	}
 	request.Header.Set("Authorization", "Bearer "+accessToken)
+	if userID != "" {
+		request.Header.Set("sc-user-id", userID)
+	}
 	response, err := c.do(request)
 	if err != nil {
 		return errors.New("Smartcar API request failed")

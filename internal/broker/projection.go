@@ -55,6 +55,59 @@ func ValidateStartupProjection(vehicleID VehicleID, projection SignalProjection)
 	return nil
 }
 
+// ProjectStartupSignal maps a supported Smartcar v3 signal using the same
+// value and unit rules as webhook projections. Unsupported codes are ignored.
+func ProjectStartupSignal(vehicleID VehicleID, codeText, status string, body json.RawMessage, retrievedAt *time.Time, observedAt time.Time) (SignalProjection, bool) {
+	definition, recognized := webhookProjectionDefinitions[codeText]
+	if !recognized {
+		return SignalProjection{}, false
+	}
+	code, err := ParseSignalCode(codeText)
+	if err != nil {
+		return SignalProjection{}, false
+	}
+	projection := SignalProjection{
+		VehicleID: vehicleID, SignalCode: code, Unit: definition.unit,
+		ProviderRetrievalTime: retrievedAt, BrokerObservedTime: observedAt.UTC(),
+		Source: SignalSourceStartupRefresh,
+	}
+	if status == "ERROR" || status == "UNAVAILABLE" {
+		projection.Error = FailureProviderUnavailable
+		return projection, true
+	}
+	if status != "SUCCESS" {
+		projection.Error = FailureProviderInvalidData
+		return projection, true
+	}
+	fields, ok := decodeObject(body)
+	if !ok {
+		projection.Error = FailureProviderInvalidData
+		return projection, true
+	}
+	if definition.kind == projectionNumber {
+		unit, valid := decodeString(fields["unit"])
+		if !valid || unit != definition.unit {
+			projection.Error = FailureProviderInvalidData
+			return projection, true
+		}
+	} else if _, present := fields["unit"]; present {
+		projection.Error = FailureProviderInvalidData
+		return projection, true
+	}
+	raw := fields[definition.valueField]
+	if !validProjectionValue(raw, definition.kind, codeText) {
+		projection.Error = FailureProviderInvalidData
+		return projection, true
+	}
+	value, err := ParseValidatedValue(raw)
+	if err != nil {
+		projection.Error = FailureProviderInvalidData
+		return projection, true
+	}
+	projection.ValidatedValue = &value
+	return projection, true
+}
+
 // ProjectWebhookSignals extracts only the documented core telemetry fields
 // from an authenticated VEHICLE_STATE event. Invalid individual signal values
 // are omitted without modifying the original event JSON.

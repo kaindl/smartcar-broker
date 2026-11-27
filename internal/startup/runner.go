@@ -33,6 +33,8 @@ type Runner struct {
 	started  atomic.Bool
 }
 
+var errSignalsUnavailable = errors.New("startup signals are unavailable")
+
 func NewRunner(config Config) (*Runner, error) {
 	if config.DB == nil || config.Provider == nil {
 		return nil, errors.New("startup runner requires storage and a provider")
@@ -93,6 +95,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		if fetchErr == nil {
 			category = "provider_invalid_data"
 			fetchErr = validateProjections(vehicle.ProviderVehicleID, projections)
+			if errors.Is(fetchErr, errSignalsUnavailable) {
+				category = "provider_unavailable"
+			}
 		}
 		if fetchErr != nil {
 			if err := storage.RecordStartupFailure(ctx, r.db, vehicle.ProviderVehicleID.String(), vehicle.RegistrationGeneration, r.now().UTC(), category); err != nil {
@@ -103,7 +108,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			continue
 		}
 		records := make([]storage.SignalProjectionRecord, 0, len(projections))
-		partialFailure := false
+		var partialFailure broker.FailureCategory
 		for _, projection := range projections {
 			record := storage.SignalProjectionRecord{
 				SignalCode: projection.SignalCode.String(), Unit: projection.Unit,
@@ -115,7 +120,10 @@ func (r *Runner) Run(ctx context.Context) error {
 				record.ValidatedValue = projection.ValidatedValue.Bytes()
 			}
 			if projection.Error != "" {
-				partialFailure = true
+				partialFailure = broker.FailureProviderInvalidData
+				if projection.Error == broker.FailureProviderUnavailable {
+					partialFailure = broker.FailureProviderUnavailable
+				}
 			}
 			records = append(records, record)
 		}
@@ -124,12 +132,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		if err != nil {
 			return errors.Join(failures, fmt.Errorf("persist startup refresh: %w", err))
 		}
-		if matched && partialFailure {
-			if err := storage.RecordStartupFailure(ctx, r.db, vehicle.ProviderVehicleID.String(), vehicle.RegistrationGeneration, r.now().UTC(), "provider_invalid_data"); err != nil {
+		if matched && partialFailure != "" {
+			if err := storage.RecordStartupFailure(ctx, r.db, vehicle.ProviderVehicleID.String(), vehicle.RegistrationGeneration, r.now().UTC(), string(partialFailure)); err != nil {
 				return errors.Join(failures, fmt.Errorf("record partial startup failure: %w", err))
 			}
-			failureCategory = broker.FailureProviderInvalidData
-			failures = errors.Join(failures, fmt.Errorf("startup refresh partially failed for vehicle %s: provider_invalid_data", vehicle.ProviderVehicleID.String()))
+			failureCategory = partialFailure
+			failures = errors.Join(failures, fmt.Errorf("startup refresh partially failed for vehicle %s: %s", vehicle.ProviderVehicleID.String(), partialFailure))
 		}
 	}
 	scope, err := broker.ParseFailureScope("startup_initialization")
@@ -157,6 +165,7 @@ func startupEligible(now time.Time, observed *time.Time, thresholdSeconds int64)
 func validateProjections(vehicleID broker.VehicleID, projections []broker.SignalProjection) error {
 	seen := make(map[string]bool, len(projections))
 	validValues := 0
+	unavailable := false
 	for _, projection := range projections {
 		if err := broker.ValidateStartupProjection(vehicleID, projection); err != nil {
 			return err
@@ -168,9 +177,14 @@ func validateProjections(vehicleID broker.VehicleID, projections []broker.Signal
 		seen[code] = true
 		if projection.ValidatedValue != nil {
 			validValues++
+		} else if projection.Error == broker.FailureProviderUnavailable {
+			unavailable = true
 		}
 	}
 	if validValues == 0 {
+		if unavailable {
+			return errSignalsUnavailable
+		}
 		return errors.New("startup response contains no valid signals")
 	}
 	return nil
