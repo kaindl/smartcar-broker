@@ -126,7 +126,7 @@ description: "Dependency-ordered implementation tasks for Smartcar Broker"
 ### Implementation for User Story 5
 
 - [X] T035 [US5] Implement independent webhook/API listener configuration parsing and validation in `internal/config/listeners.go`; default an omitted webhook address to IPv4/IPv6 all-interface binding where available and reject startup configuration without an explicit API address.
-- [ ] T036 [US5] Implement independent multi-address listener creation, per-interface ports and TLS certificates, HTTPS client-facing enforcement, and all-or-fail cleanup in `internal/server/listeners.go`; support plaintext broker-to-operator-configured trusted terminators only.
+- [X] T036 [US5] Implement independent multi-address listener creation, per-interface ports and TLS certificates, HTTPS client-facing enforcement, and all-or-fail cleanup in `internal/server/listeners.go`; support plaintext broker-to-operator-configured trusted terminators only.
 - [ ] T037 [US5] Wire separate public webhook and private API/UI listener groups into `cmd/smartcar-broker/main.go` and document address, firewall, TLS-termination, and private-boundary requirements in `specs/001-smartcar-broker/quickstart.md`.
 
 **Checkpoint**: Public callbacks and private clients use independently configured, verifiable network boundaries.
