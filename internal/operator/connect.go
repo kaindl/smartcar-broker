@@ -55,6 +55,8 @@ type connectPage struct {
 	VehicleFailure            string
 	ManagementFailure         string
 	OperationMessage          string
+	Tokens                    []broker.AppTokenSummary
+	FreshnessSeconds          int64
 }
 
 // NewUIRoutes serves the authenticated operator dashboard, Connect flow, and
@@ -85,6 +87,9 @@ func NewUIRoutes(config UIConfig) http.Handler {
 	mux.HandleFunc("GET /ui/connect/callback", routes.connectCallback)
 	mux.HandleFunc("POST /ui/vehicles/register", routes.registerVehicle)
 	mux.HandleFunc("POST /ui/vehicles/unregister", routes.unregisterVehicle)
+	mux.HandleFunc("POST /ui/tokens/create", routes.createToken)
+	mux.HandleFunc("POST /ui/tokens/revoke", routes.revokeToken)
+	mux.HandleFunc("POST /ui/settings", routes.updateSettings)
 	return mux
 }
 
@@ -230,6 +235,18 @@ func (u *uiRoutes) dashboard(w http.ResponseWriter, r *http.Request) {
 	if page.VehicleDiscoveryAvailable {
 		page.ProviderVehicles = markRegisteredVehicles(page.ProviderVehicles, registeredIDs)
 	}
+	tokens, err := broker.ListAppTokens(r.Context(), u.db)
+	if err != nil {
+		writeOperatorUnavailable(w)
+		return
+	}
+	page.Tokens = tokens
+	settings, err := broker.GetStartupRefreshConfiguration(r.Context(), u.db)
+	if err != nil {
+		writeOperatorUnavailable(w)
+		return
+	}
+	page.FreshnessSeconds = int64(settings.FreshnessThresholdSeconds)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	if err := u.tmpl.ExecuteTemplate(w, "connect.html", page); err != nil {

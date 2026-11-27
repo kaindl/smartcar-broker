@@ -1,6 +1,6 @@
 # Operator and local CLI contract
 
-This is a design contract, not an implemented executable. All state-changing WebUI forms use POST, a private HTTPS session and a session-bound CSRF token. Pages use `GET /ui` and render connection, vehicles, token labels/status, settings and failures. Missing/invalid session denies administrative pages/actions; client app tokens never authenticate UI. `POST /ui/login` is the only unauthenticated administrative entry point. `POST /ui/logout` invalidates the session. A successful form submission redirects to `/ui`; failures display sanitized errors and never claim success. See [HTTP OpenAPI](openapi.yaml).
+This contract describes the intended operator behavior; implementation is in progress. All state-changing WebUI forms use POST, a private HTTPS session and a session-bound CSRF token. Pages use `GET /ui` and render connection, vehicles, token labels/status, settings and failures. Missing/invalid session denies administrative pages/actions; client app tokens never authenticate UI. `POST /ui/login` is the only unauthenticated administrative entry point. `POST /ui/logout` invalidates the session. A successful form submission redirects to `/ui`, except token creation, which returns a no-store page showing its secret once; failures display sanitized errors and never claim success. See [HTTP OpenAPI](openapi.yaml).
 
 | UI operation | CLI command | Result / input |
 |---|---|---|

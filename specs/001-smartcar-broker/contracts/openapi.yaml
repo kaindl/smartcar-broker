@@ -244,6 +244,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: Storage unavailable}
   /ui/tokens/revoke:
     post:
       operationId: revokeToken
@@ -263,6 +264,8 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: Token not found}
+        '503': {description: Storage unavailable}
   /ui/settings:
     post:
       operationId: updateSettings
@@ -288,6 +291,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: Storage unavailable}
 components:
   securitySchemes:
     appToken: {type: http, scheme: bearer}

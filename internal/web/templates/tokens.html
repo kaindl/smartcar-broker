@@ -1,0 +1,40 @@
+{{define "tokens.html"}}
+<section aria-labelledby="tokens-heading">
+  <h2 id="tokens-heading">Application tokens</h2>
+  <ul>
+    {{range .Tokens}}
+    <li>
+      {{.Label}} ({{.ID}}): created {{.CreatedAt.Format "2006-01-02T15:04:05Z07:00"}},
+      {{if .RevokedAt}}revoked {{.RevokedAt.Format "2006-01-02T15:04:05Z07:00"}}{{else}}active{{end}}
+      {{if not .RevokedAt}}
+      <form action="/ui/tokens/revoke" method="post">
+        <input type="hidden" name="csrf" value="{{$.CSRFToken}}">
+        <input type="hidden" name="tokenId" value="{{.ID}}">
+        <button type="submit">Revoke</button>
+      </form>
+      {{end}}
+    </li>
+    {{else}}<li>No application tokens.</li>{{end}}
+  </ul>
+  <form action="/ui/tokens/create" method="post">
+    <input type="hidden" name="csrf" value="{{.CSRFToken}}">
+    <label>Token label <input name="label" maxlength="100" required></label>
+    <button type="submit">Create token</button>
+  </form>
+</section>
+{{end}}
+
+{{define "token-created"}}
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Application token created</title></head>
+<body>
+  <main>
+    <h1>Application token created</h1>
+    <p>Save the token for {{.Label}} now. It will not be shown again.</p>
+    <pre>{{.Secret}}</pre>
+    <p><a href="/ui">Return to dashboard</a></p>
+  </main>
+</body>
+</html>
+{{end}}
