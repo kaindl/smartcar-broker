@@ -15,7 +15,7 @@ description: "Implementation tasks for deployment configuration"
 **Purpose**: Verify implementation prerequisites and define a compiling, black-box contract baseline without changing runtime behavior.
 
 - [X] T001 [P] Review the proposed `go.yaml.in/yaml/v3` version against current Go vulnerability and upstream advisories, maintenance status, license and redistribution notices; record the exact-version adoption decision and evidence in `specs/002-deployment-config/research.md` and stop adoption if any applicable issue remains unresolved.
-- [X] T002 [P] Add compiling black-box tests for the specified CLI/config contract—including selection grammar, defaults, environment isolation, strict YAML, mode-specific validation, secrets and safe failures—in `tests/contract/deployment_config_test.go`; ensure fixtures and assertions compile against the unchanged executable.
+- [ ] T002 [P] Add compiling black-box tests for the specified CLI/config contract—including selection grammar, defaults, environment isolation, strict YAML, mode-specific validation, secrets and safe failures—in `tests/contract/deployment_config_test.go`; ensure fixtures and assertions compile against the unchanged executable.
 - [X] T003 Run `go test ./tests/contract -run TestDeploymentConfigContract -count=1 -v` against the unchanged implementation and record the command and intended `--config`/YAML or environment-isolation failures in `specs/002-deployment-config/quickstart.md`; do not begin implementation unless tests compile and the failures are behavioral rather than setup or compilation failures.
 
 ---
@@ -45,7 +45,7 @@ description: "Implementation tasks for deployment configuration"
 
 - [X] T007 [US1] Implement service-only semantic validation for listener addresses/ports/TLS choices, required database and provider settings, callback URI, and operator group defaults in `internal/config/deployment_service.go` (see `data-model.md`: `Listener.addresses`, `Listener.port`, `Listener.tls_cert_file`, `Listener.tls_key_file`, `Listener.trusted_terminator`, `Database.path`, `Provider.application_id_file`, `Provider.client_secret_file`, `Provider.management_token_file`, `Provider.redirect_uri`, `Operator.group_id`).
 - [X] T008 [US1] Wire daemon selection to load the chosen file, replace the environment-backed listener loader, and pass validated settings into existing listener, storage, redirect and runtime setup without changing database-managed state in `cmd/smartcar-broker/main.go`, `cmd/smartcar-broker/serve.go`, and `internal/config/listeners.go` (see `data-model.md`: `Listener.addresses`, `Listener.port`, `Listener.tls_cert_file`, `Listener.tls_key_file`, `Listener.trusted_terminator`, `Database.path`, `Operator.group_id`, `Provider.redirect_uri`).
-- [ ] T009 [US1] Migrate daemon-side environment-dependent callers and fixtures so no legacy variable supplies or supplements settings; update `cmd/smartcar-broker/serve.go`, `cmd/smartcar-broker/serve_test.go`, and `internal/config/listeners_test.go` to use explicit config fixtures and retain regression coverage.
+- [X] T009 [US1] Migrate daemon-side environment-dependent callers and fixtures so no legacy variable supplies or supplements settings; update `cmd/smartcar-broker/serve.go`, `cmd/smartcar-broker/serve_test.go`, and `internal/config/listeners_test.go` to use explicit config fixtures and retain regression coverage.
 
 **Checkpoint**: The daemon independently uses the selected file and rejects invalid service configuration; no environment fallback remains on the service path.
 

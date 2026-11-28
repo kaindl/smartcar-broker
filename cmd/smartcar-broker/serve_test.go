@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"smartcar-broker/internal/broker"
-	"smartcar-broker/internal/config"
 	"smartcar-broker/internal/storage"
 )
 
@@ -220,21 +219,23 @@ func TestRunServerSeparatesRoutesAndShutsDown(t *testing.T) {
 	for _, lease := range leases {
 		lease.Close()
 	}
-	var deployment config.Deployment
-	deployment.Webhook = config.DeploymentListener{Addresses: []string{"127.0.0.1"}, Port: ports[0], TrustedTerminator: true}
-	deployment.API = config.DeploymentListener{Addresses: []string{"127.0.0.1"}, Port: ports[1], TrustedTerminator: true}
-	deployment.Database.Path = filepath.Join(dir, "broker.db")
 	socketPath := filepath.Join(socketDir, "operator.sock")
-	deployment.Operator.SocketPath = &socketPath
-	deployment.Provider.ApplicationIDFile, deployment.Provider.ClientSecretFile, deployment.Provider.ManagementTokenFile = paths[0], paths[1], paths[2]
-	deployment.Provider.RedirectURI = "https://127.0.0.1/ui/connect/callback"
-	settings, err := deployment.ValidateService()
-	if err != nil {
+	configPath := filepath.Join(dir, "config.yaml")
+	yaml := fmt.Sprintf("webhook: {addresses: [127.0.0.1], port: %d, trusted_terminator: true}\n"+
+		"api: {addresses: [127.0.0.1], port: %d, trusted_terminator: true}\n"+
+		"database: {path: %q}\noperator: {socket_path: %q}\n"+
+		"provider: {application_id_file: %q, client_secret_file: %q, management_token_file: %q, redirect_uri: 'https://127.0.0.1/ui/connect/callback'}\n",
+		ports[0], ports[1], filepath.Join(dir, "broker.db"), socketPath, paths[0], paths[1], paths[2])
+	if err := os.WriteFile(configPath, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("SMARTCAR_BROKER_WEBHOOK_PORT", "1")
+	t.Setenv("SMARTCAR_BROKER_API_PORT", "1")
+	t.Setenv("SMARTCAR_BROKER_SOCKET", filepath.Join(dir, "wrong.sock"))
+	t.Setenv("SMARTCAR_BROKER_DATABASE", filepath.Join(dir, "wrong.db"))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- runServer(ctx, settings) }()
+	go func() { done <- runCommand(ctx, []string{"--config", configPath, "serve"}) }()
 	defer cancel()
 	client := &http.Client{Timeout: time.Second}
 	url := fmt.Sprintf("http://127.0.0.1:%d/api/v1/vehicles", ports[1])
