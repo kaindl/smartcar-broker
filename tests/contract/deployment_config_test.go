@@ -3,19 +3,22 @@
 package contract_test
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDeploymentConfigContract(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "broker")
 	build := exec.Command("go", "build", "-o", binary, "../../cmd/smartcar-broker")
 	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build unchanged broker: %v: %s", err, output)
+		t.Fatalf("build broker: %v: %s", err, output)
 	}
 	socket := newFakeCLISocket(t, map[string]any{
 		"ok": true, "status": map[string]any{"connectionState": "active", "freshnessThresholdSeconds": 300},
@@ -54,17 +57,65 @@ func TestDeploymentConfigContract(t *testing.T) {
 			t.Fatalf("missing config was not reported safely: %v: %s", err, out)
 		}
 	})
+	t.Run("unreadable selected file is reported", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can read files regardless of permissions")
+		}
+		path := filepath.Join(dir, "unreadable.yaml")
+		if err := os.WriteFile(path, []byte(valid), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(binary, "--config", path, "status")
+		cmd.Env = append(os.Environ(), "SMARTCAR_BROKER_SOCKET="+socket)
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), path) || strings.Contains(string(out), "Connection: active") {
+			t.Fatalf("unreadable config was not reported safely: %v: %s", err, out)
+		}
+	})
+	t.Run("default config is selected when omitted", func(t *testing.T) {
+		const defaultPath = "/etc/smartcar-broker/config.yaml"
+		if _, err := os.Stat(defaultPath); err == nil {
+			t.Skip("host has a default configuration; do not alter it for this test")
+		} else if !os.IsNotExist(err) {
+			t.Skipf("cannot safely determine default configuration state: %v", err)
+		}
+		cmd := exec.Command(binary, "status")
+		cmd.Env = append(os.Environ(), "SMARTCAR_BROKER_SOCKET="+socket)
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), defaultPath) || strings.Contains(string(out), "Connection: active") {
+			t.Fatalf("default configuration selection failed: %v: %s", err, out)
+		}
+	})
+	t.Run("relative config path uses working directory", func(t *testing.T) {
+		if err := os.WriteFile(configPath, []byte(valid), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(binary, "--config=config.yaml", "status")
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "Connection: active") {
+			t.Fatalf("relative configuration selection failed: %v: %s", err, out)
+		}
+	})
 	t.Run("structural failures do not fall back or disclose contents", func(t *testing.T) {
 		for name, content := range map[string]string{
-			"empty":        "",
-			"unknown":      "secret-sentinel: secret-sentinel\n",
-			"duplicate":    "operator:\n  socket_path: one\n  socket_path: two\n",
-			"wrong type":   "operator:\n  socket_path: 123\n",
-			"null":         "operator: null\n",
-			"alias":        "operator: &x {}\napi: *x\n",
-			"multiple":     "{}\n---\n{}\n",
-			"explicit tag": "operator: !!map {}\n",
-			"oversized":    strings.Repeat(" ", 1048577),
+			"empty":             "",
+			"unknown":           "secret-sentinel: secret-sentinel\n",
+			"nested unknown":    "operator:\n  secret-sentinel: value\n",
+			"duplicate":         "operator:\n  socket_path: one\n  socket_path: two\n",
+			"duplicate section": "operator: {}\noperator: {}\n",
+			"wrong type":        "operator:\n  socket_path: 123\n",
+			"null":              "operator: null\n",
+			"merge":             "operator: {<<: {socket_path: test}}\n",
+			"alias":             "operator: &x {}\napi: *x\n",
+			"multiple":          "{}\n---\n{}\n",
+			"explicit tag":      "operator: !!map {}\n",
+			"boolean spelling":  "api: {trusted_terminator: TRUE}\n",
+			"quoted port":       "api: {port: '8443'}\n",
+			"hex port":          "api: {port: 0x123}\n",
+			"overflow":          "operator: {group_id: 999999999999999999999999}\n",
+			"invalid socket":    "operator: {socket_path: ''}\n",
+			"oversized":         strings.Repeat(" ", 1048577),
 		} {
 			t.Run(name, func(t *testing.T) {
 				out, err := run(content, []string{"--config", configPath, "status"}, "SMARTCAR_BROKER_SOCKET="+socket)
@@ -74,10 +125,76 @@ func TestDeploymentConfigContract(t *testing.T) {
 			})
 		}
 	})
+	t.Run("CLI ignores service semantics", func(t *testing.T) {
+		out, err := run(valid+"api: {port: 99999}\nprovider: {redirect_uri: bad, application_id_file: /inaccessible}\n",
+			[]string{"--config", configPath, "status"})
+		if err != nil || !strings.Contains(out, "Connection: active") {
+			t.Fatalf("CLI rejected typed service-only settings: %v: %s", err, out)
+		}
+	})
+	t.Run("size limit is inclusive", func(t *testing.T) {
+		content := valid + "#" + strings.Repeat("x", 1048576-len(valid)-1)
+		out, err := run(content, []string{"--config", configPath, "status"})
+		if err != nil || !strings.Contains(out, "Connection: active") {
+			t.Fatalf("maximum-sized config rejected: %v: %s", err, out)
+		}
+	})
+	t.Run("invalid command precedes file access", func(t *testing.T) {
+		cmd := exec.Command(binary, "--config", filepath.Join(dir, "missing.yaml"), "not-a-command")
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "command") || strings.Contains(string(out), "cannot open") {
+			t.Fatalf("invalid command consulted config: %v: %s", err, out)
+		}
+	})
+	t.Run("connect does not load selected file", func(t *testing.T) {
+		cmd := exec.Command(binary, "--config", filepath.Join(dir, "missing.yaml"), "connect")
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "operator UI") || strings.Contains(string(out), "cannot open") {
+			t.Fatalf("connect did not return UI diagnostic: %v: %s", err, out)
+		}
+	})
+	t.Run("invalid config never connects", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "operator.sock")
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		out, err := run(fmt.Sprintf("operator: {socket_path: %q, unknown: value}\n", path), []string{"--config", configPath, "status"})
+		if err == nil || !strings.Contains(out, "unknown") {
+			t.Fatalf("invalid config accepted: %v: %s", err, out)
+		}
+		if err := listener.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := listener.AcceptUnix()
+		if err == nil {
+			conn.Close()
+			t.Fatal("invalid configuration connected to the socket")
+		}
+		var netErr net.Error
+		if !errors.As(err, &netErr) || !netErr.Timeout() {
+			t.Fatalf("unexpected accept error: %v", err)
+		}
+	})
+	t.Run("readable config permissions are not enforced", func(t *testing.T) {
+		if err := os.WriteFile(configPath, []byte(valid), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(configPath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(binary, "--config", configPath, "status")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "Connection: active") {
+			t.Fatalf("readable config rejected because of permissions: %v: %s", err, out)
+		}
+	})
 	t.Run("invalid argument does not connect", func(t *testing.T) {
 		for _, args := range [][]string{
 			{"--config"}, {"--config="}, {"--config", configPath, "--config", configPath, "status"},
-			{"status", "--config", configPath},
+			{"--config", "--help"}, {"--config=" + configPath, "--config=" + configPath, "status"},
+			{"status", "--config", configPath}, {"serve", "extra"},
 		} {
 			if out, err := run(valid, args, "SMARTCAR_BROKER_SOCKET="+socket); err == nil {
 				t.Errorf("accepted invalid args %v: %s", args, out)
@@ -87,16 +204,135 @@ func TestDeploymentConfigContract(t *testing.T) {
 	t.Run("service rejects missing configuration despite environment", func(t *testing.T) {
 		out, err := run("{}", []string{"--config", configPath, "serve"},
 			"SMARTCAR_BROKER_WEBHOOK_PORT=8443", "SMARTCAR_BROKER_API_PORT=8444")
-		if err == nil || strings.Contains(out, "secret-sentinel") {
+		if err == nil || !strings.Contains(out, "listener") || strings.Contains(out, "secret-sentinel") {
 			t.Fatalf("invalid service config did not fail safely: %v: %s", err, out)
+		}
+	})
+	t.Run("service semantic errors precede side effects", func(t *testing.T) {
+		fixture := t.TempDir()
+		db := filepath.Join(fixture, "must-not-exist.db")
+		webhook := "webhook: {port: 8443, trusted_terminator: true}\n"
+		api := "api: {addresses: [127.0.0.1], port: 8444, trusted_terminator: true}\n"
+		database := fmt.Sprintf("database: {path: %q}\n", db)
+		provider := "provider: {application_id_file: /a, client_secret_file: /b, management_token_file: /c, redirect_uri: 'https://example.test/ui/connect/callback'}\n"
+		tests := map[string]string{
+			"missing webhook port":     "webhook: {trusted_terminator: true}\n" + api + database + provider,
+			"port out of range":        "webhook: {port: 65536, trusted_terminator: true}\n" + api + database + provider,
+			"invalid listener address": "webhook: {port: 8443, addresses: [secret-sentinel], trusted_terminator: true}\n" + api + database + provider,
+			"multicast":                "webhook: {port: 8443, addresses: [224.0.0.1], trusted_terminator: true}\n" + api + database + provider,
+			"duplicate address":        webhook + "api: {addresses: [127.0.0.1, 127.0.0.1], port: 8444, trusted_terminator: true}\n" + database + provider,
+			"wildcard API":             webhook + "api: {addresses: [0.0.0.0], port: 8444, trusted_terminator: true}\n" + database + provider,
+			"missing API address":      webhook + "api: {port: 8444, trusted_terminator: true}\n" + database + provider,
+			"incomplete TLS":           "webhook: {port: 8443, tls_cert_file: cert}\n" + api + database + provider,
+			"ambiguous TLS":            "webhook: {port: 8443, tls_cert_file: cert, tls_key_file: key, trusted_terminator: true}\n" + api + database + provider,
+			"missing database":         webhook + api + provider,
+			"relative credential":      webhook + api + database + "provider: {application_id_file: relative, client_secret_file: /b, management_token_file: /c, redirect_uri: 'https://example.test/ui/connect/callback'}\n",
+			"redirect query":           webhook + api + database + "provider: {application_id_file: /a, client_secret_file: /b, management_token_file: /c, redirect_uri: 'https://example.test/ui/connect/callback?secret-sentinel'}\n",
+		}
+		for name, content := range tests {
+			t.Run(name, func(t *testing.T) {
+				out, err := run(content, []string{"--config", configPath, "serve"})
+				if err == nil || !strings.Contains(out, "configuration") || strings.Contains(out, "secret-sentinel") || strings.Contains(out, "provider credential") {
+					t.Fatalf("semantic validation failed unsafely or too late: %v: %s", err, out)
+				}
+				if _, err := os.Stat(db); !os.IsNotExist(err) {
+					t.Fatalf("database created for invalid configuration: %v", err)
+				}
+			})
+		}
+	})
+	t.Run("legacy environment cannot supplement missing settings", func(t *testing.T) {
+		webhook := "webhook: {port: 8443, trusted_terminator: true}\n"
+		api := "api: {addresses: [127.0.0.1], port: 8444, trusted_terminator: true}\n"
+		database := fmt.Sprintf("database: {path: %q}\n", filepath.Join(dir, "environment-must-not-create.db"))
+		provider := "provider: {application_id_file: /a, client_secret_file: /b, management_token_file: /c, redirect_uri: 'https://example.test/ui/connect/callback'}\n"
+		legacy := []string{
+			"SMARTCAR_BROKER_WEBHOOK_PORT=8443", "SMARTCAR_BROKER_WEBHOOK_TRUSTED_TERMINATOR=true",
+			"SMARTCAR_BROKER_API_ADDRESSES=127.0.0.1", "SMARTCAR_BROKER_API_PORT=8444", "SMARTCAR_BROKER_API_TRUSTED_TERMINATOR=true",
+			"SMARTCAR_BROKER_DATABASE=/tmp/ignored", "SMARTCAR_BROKER_APPLICATION_ID_FILE=/a",
+			"SMARTCAR_BROKER_CLIENT_SECRET_FILE=/b", "SMARTCAR_BROKER_MANAGEMENT_TOKEN_FILE=/c",
+			"SMARTCAR_BROKER_REDIRECT_URI=https://example.test/ui/connect/callback",
+		}
+		for name, content := range map[string]string{
+			"webhook": api + database + provider, "api": webhook + database + provider,
+			"database": webhook + api + provider, "provider": webhook + api + database,
+		} {
+			t.Run(name, func(t *testing.T) {
+				out, err := run(content, []string{"--config", configPath, "serve"}, legacy...)
+				if err == nil || !strings.Contains(out, "configuration") || strings.Contains(out, "provider credential") {
+					t.Fatalf("missing %s was supplied from environment: %v: %s", name, err, out)
+				}
+			})
 		}
 	})
 	t.Run("service fails safely when protected credentials are missing", func(t *testing.T) {
 		content := fmt.Sprintf("webhook:\n  port: 8443\n  trusted_terminator: true\napi:\n  addresses: [127.0.0.1]\n  port: 8444\n  trusted_terminator: true\ndatabase:\n  path: %q\nprovider:\n  application_id_file: %q\n  client_secret_file: %q\n  management_token_file: %q\n  redirect_uri: https://example.test/ui/connect/callback\n",
 			filepath.Join(dir, "broker.db"), filepath.Join(dir, "missing-app"), filepath.Join(dir, "missing-secret"), filepath.Join(dir, "missing-token"))
 		out, err := run(content, []string{"--config", configPath, "serve"})
-		if err == nil || strings.Contains(out, "secret-sentinel") {
+		if err == nil || !strings.Contains(out, "provider credential 1") || strings.Contains(out, "secret-sentinel") {
 			t.Fatalf("missing credentials did not fail safely: %v: %s", err, out)
+		}
+	})
+	t.Run("each protected credential is validated before startup", func(t *testing.T) {
+		for index := 0; index < 3; index++ {
+			for _, failure := range []string{"missing", "directory", "insecure", "unreadable", "empty", "multiline", "oversized", "symlink"} {
+				t.Run(fmt.Sprintf("%d-%s", index+1, failure), func(t *testing.T) {
+					if failure == "unreadable" && os.Geteuid() == 0 {
+						t.Skip("root can read files regardless of owner read permission")
+					}
+					fixture := t.TempDir()
+					paths := []string{filepath.Join(fixture, "app"), filepath.Join(fixture, "secret"), filepath.Join(fixture, "token")}
+					for _, path := range paths {
+						if err := os.WriteFile(path, []byte("valid-credential"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					target := paths[index]
+					if err := os.Remove(target); err != nil {
+						t.Fatal(err)
+					}
+					switch failure {
+					case "directory":
+						if err := os.Mkdir(target, 0o700); err != nil {
+							t.Fatal(err)
+						}
+					case "insecure":
+						if err := os.WriteFile(target, []byte("secret-sentinel"), 0o644); err != nil {
+							t.Fatal(err)
+						}
+					case "unreadable":
+						if err := os.WriteFile(target, []byte("secret-sentinel"), 0o000); err != nil {
+							t.Fatal(err)
+						}
+					case "empty", "multiline", "oversized":
+						value := ""
+						if failure == "multiline" {
+							value = "secret-sentinel\nsecond-line"
+						} else if failure == "oversized" {
+							value = "secret-sentinel" + strings.Repeat("x", 4096)
+						}
+						if err := os.WriteFile(target, []byte(value), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					case "symlink":
+						if err := os.Symlink(paths[(index+1)%3], target); err != nil {
+							t.Fatal(err)
+						}
+					}
+					db := filepath.Join(fixture, "must-not-exist.db")
+					content := fmt.Sprintf("webhook: {port: 8443, trusted_terminator: true}\n"+
+						"api: {addresses: [127.0.0.1], port: 8444, trusted_terminator: true}\n"+
+						"database: {path: %q}\nprovider: {application_id_file: %q, client_secret_file: %q, management_token_file: %q, redirect_uri: 'https://example.test/ui/connect/callback'}\n",
+						db, paths[0], paths[1], paths[2])
+					out, err := run(content, []string{"--config", configPath, "serve"})
+					if err == nil || !strings.Contains(out, fmt.Sprintf("provider credential %d", index+1)) || strings.Contains(out, "secret-sentinel") {
+						t.Fatalf("credential failure not safely reported: %v: %s", err, out)
+					}
+					if _, err := os.Stat(db); !os.IsNotExist(err) {
+						t.Fatalf("database created before credential validation: %v", err)
+					}
+				})
+			}
 		}
 	})
 }

@@ -15,7 +15,8 @@ and operator UI.
 > **Configuration migration:** Daemon and local commands now read YAML rather
 > than `SMARTCAR_BROKER_*` environment variables. Migration validation remains
 > in progress; isolated daemon tests cover conflicting legacy environment
-> variables and database state across restart. See the
+> variables, database state across restart, CLI selection and safe failure
+> cases. See the
 > [task breakdown](specs/002-deployment-config/tasks.md).
 
 ## Features
