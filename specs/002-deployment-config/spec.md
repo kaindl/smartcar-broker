@@ -6,13 +6,13 @@
 
 **Status**: Draft
 
-**Input**: Migrate all non-database deployment configuration from environment variables to a YAML configuration file; retain database-managed configuration. Use `--config PATH`, defaulting to `/etc/smartcar-broker/config.yaml`. Keep provider credential contents in protected separate files referenced by paths in the configuration. Do not support environment overrides.
+**Input**: Migrate all non-database deployment configuration from environment variables to a YAML configuration file; retain database-managed configuration. Use `--config PATH`, defaulting to `/etc/smartcar-broker/config.yaml`. Keep provider credential contents in one separately protected YAML file referenced by path in the configuration. Do not support environment overrides.
 
 ## Clarifications
 
 ### Session 2026-11-28
 
-- Q: What ownership and permission rule applies to the deployment configuration file? → A: The application performs no ownership or permission checks on the configuration file; deployment administrators are responsible for protecting it. Existing checks on separate provider credential files remain unchanged.
+- Q: What ownership and permission rule applies to the deployment configuration file? → A: The application performs no ownership or permission checks on the deployment configuration file; deployment administrators are responsible for protecting it. Existing checks apply to the separately protected provider credentials file.
 
 ## User Scenarios & Testing _(mandatory)_
 
@@ -47,15 +47,15 @@ An operator uses the local CLI with the same configuration file as the service s
 
 ### User Story 3 - Protect provider credentials and existing managed settings (Priority: P1)
 
-An operator keeps provider credential values in separately protected files and leaves ongoing operator-managed configuration in the database, preserving those values and their management across the deployment migration.
+An operator keeps provider credential values in a separately protected YAML file and leaves ongoing operator-managed configuration in the database, preserving those values and their management across the deployment migration.
 
 **Why this priority**: Migration must not expose credentials or overwrite the broker's existing managed state.
 
-**Independent Test**: Reference protected credential files from a deployment file and restart against an existing database with a non-default freshness threshold; verify the provider credentials are usable without disclosure and the threshold remains unchanged and manageable.
+**Independent Test**: Reference a protected credentials file from a deployment file and restart against an existing database with a non-default freshness threshold; verify the provider credentials are usable without disclosure and the threshold remains unchanged and manageable.
 
 **Acceptance Scenarios**:
 
-1. **Given** a deployment file containing paths to protected provider credential files, **When** the service starts, **Then** it reads the required credential values from those files rather than from the deployment file or environment.
+1. **Given** a deployment file containing the path to a protected provider credentials file, **When** the service starts, **Then** it reads the required credential values from that file rather than from the deployment file or environment.
 2. **Given** a configured provider credential file is missing, unreadable, or inadequately protected, **When** the service starts, **Then** startup fails with an actionable error that does not reveal credential contents.
 3. **Given** an existing database with a non-default startup freshness threshold and other managed state, **When** the deployment configuration is migrated and the broker restarts, **Then** the managed state is retained and the threshold remains changeable through existing operator interfaces.
 
@@ -92,10 +92,10 @@ An operator receives clear, safe errors when a selected configuration file canno
 - **FR-002**: The service and those operator commands MUST accept `--config PATH`; when omitted, they MUST select `/etc/smartcar-broker/config.yaml`. An explicitly selected file MUST be the only file used for deployment configuration.
 - **FR-003**: Application environment variables MUST NOT supply, override, or supplement deployment configuration, including when a file setting is missing. This includes the legacy operator socket variable.
 - **FR-004**: The deployment file MUST support the existing independently configured webhook and private API/UI listener addresses, ports, TLS certificate and key paths, and trusted-terminator choices.
-- **FR-005**: The deployment file MUST support the database location, operator socket path and operator group ID, provider application ID, client secret and management token file paths, and Smartcar Connect redirect URI.
-- **FR-006**: Existing required settings and defaults MUST be preserved: both listener ports, explicit non-wildcard API addresses, database location, all three provider credential file paths and the registered HTTPS callback URI ending in `/ui/connect/callback` without a query are required for service startup; webhook addresses default to all interfaces, the operator socket defaults to `/run/smartcar-broker/operator.sock`, and an omitted operator group ID defaults to the broker process's group ID.
+- **FR-005**: The deployment file MUST support the database location, operator socket path and operator group ID, provider credentials file path, and Smartcar Connect redirect URI.
+- **FR-006**: Existing required settings and defaults MUST be preserved: both listener ports, explicit non-wildcard API addresses, database location, a protected provider credentials YAML file containing all three credentials, and the registered HTTPS callback URI ending in `/ui/connect/callback` without a query are required for service startup; webhook addresses default to all interfaces, the operator socket defaults to `/run/smartcar-broker/operator.sock`, and an omitted operator group ID defaults to the broker process's group ID.
 - **FR-007**: Existing listener security and behavior MUST remain intact: independent interfaces, IPv4/IPv6 support, an explicit private API boundary, HTTPS on client-facing paths, either a complete certificate/key pair or an explicitly trusted terminator per interface, and failure if any configured address cannot bind.
-- **FR-008**: Provider application ID, client secret and management token contents MUST remain in separate protected files referenced by absolute paths, not embedded in the deployment file or supplied through environment variables. Existing checks requiring broker-owned regular files inaccessible to group and other users and containing a single-line value MUST remain in force.
+- **FR-008**: Provider application ID, client secret and management token contents MUST reside in one protected YAML file referenced by an absolute path, not embedded in the deployment file or supplied through environment variables. Existing checks requiring a broker-owned regular file inaccessible to group and other users, with non-empty single-line values, MUST remain in force.
 - **FR-009**: Errors and logs MUST NOT disclose provider credential contents. Missing, unreadable, insecure or invalid required credential files MUST prevent service startup and produce an actionable error.
 - **FR-010**: Database-managed configuration and state, including the operator-managed startup freshness threshold, MUST remain in the database, persist across restart, and remain manageable through their existing operator interfaces. The deployment file MUST NOT replace or overwrite them; the database location is deployment configuration and MUST be specified in the file.
 - **FR-011**: A missing, unreadable, empty or malformed selected file MUST cause the invoked service or local operator command to fail with an actionable error, without falling back to another file or environment variables.
@@ -107,7 +107,7 @@ An operator receives clear, safe errors when a selected configuration file canno
 ### Key Entities _(include if feature involves data)_
 
 - **Deployment configuration**: The selected YAML file containing non-database settings for service deployment and local socket access.
-- **Provider credential file**: A protected, separate file containing one provider credential, referenced by an absolute path in deployment configuration.
+- **Provider credential file**: A protected, separate YAML file containing all three provider credentials, referenced by an absolute path in deployment configuration.
 - **Database-managed configuration and state**: Existing persistent settings and operational records, including the startup freshness threshold, managed through established operator interfaces rather than the deployment file.
 
 ## Success Criteria _(mandatory)_
@@ -116,7 +116,7 @@ An operator receives clear, safe errors when a selected configuration file canno
 
 - **SC-001**: In a migration acceptance test covering every existing environment-backed deployment setting, 100% of settings are supplied by the selected file or their existing documented defaults, and no conflicting legacy environment value changes the outcome.
 - **SC-002**: In acceptance tests of default and explicitly selected paths, 100% of service and local operator invocations use the intended file and socket; invalid selected files never cause fallback.
-- **SC-003**: In tests of all three provider credential files, 100% of missing, unreadable, insecure or invalid files prevent startup, and no credential value appears in errors or logs.
+- **SC-003**: In tests of the provider credentials file, 100% of missing, unreadable, insecure or invalid files prevent startup, and no credential value appears in errors or logs.
 - **SC-004**: In restart tests using an existing database, 100% of preexisting managed settings and state remain available, including a non-default freshness threshold that can still be changed by an operator.
 - **SC-005**: In a representative operator migration exercise, at least 90% of participants start the service and run a local command with the intended settings on their first attempt using the provided deployment guidance.
 

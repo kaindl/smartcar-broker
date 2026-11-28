@@ -21,9 +21,7 @@ api:
 database: {path: /data/broker.db}
 operator: {socket_path: /run/example.sock, group_id: 1234}
 provider:
-  application_id_file: /secrets/app
-  client_secret_file: /secrets/client
-  management_token_file: /secrets/management
+  credentials_file: /secrets/credentials.yaml
   redirect_uri: https://example.test/ui/connect/callback
 `
 	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
@@ -43,8 +41,9 @@ provider:
 		len(settings.Listeners.API.Addresses) != 1 || settings.Listeners.API.Addresses[0] != "::1" ||
 		settings.Listeners.API.Port != 8444 || !settings.Listeners.API.TrustedTerminator ||
 		settings.Database != "/data/broker.db" || settings.Socket != "/run/example.sock" || settings.GroupID != 1234 ||
-		settings.References[0].String() != "file:/secrets/app" || settings.References[1].String() != "file:/secrets/client" ||
-		settings.References[2].String() != "file:/secrets/management" || settings.RedirectURI.String() != "https://example.test/ui/connect/callback" {
+		settings.References[0].String() != "yaml-file:/secrets/credentials.yaml#application_id" ||
+		settings.References[1].String() != "yaml-file:/secrets/credentials.yaml#client_secret" ||
+		settings.References[2].String() != "yaml-file:/secrets/credentials.yaml#management_token" || settings.RedirectURI.String() != "https://example.test/ui/connect/callback" {
 		t.Fatalf("deployment field mapping failed: %+v", settings)
 	}
 }
@@ -55,9 +54,7 @@ func TestDeploymentServiceValidation(t *testing.T) {
 		API:     DeploymentListener{Addresses: []string{"127.0.0.1"}, Port: 8444, TrustedTerminator: true},
 	}
 	d.Database.Path = "/tmp/broker.db"
-	d.Provider.ApplicationIDFile = "/tmp/app"
-	d.Provider.ClientSecretFile = "/tmp/secret"
-	d.Provider.ManagementTokenFile = "/tmp/token"
+	d.Provider.CredentialsFile = "/tmp/credentials.yaml"
 	d.Provider.RedirectURI = "https://example.test/ui/connect/callback"
 	result, err := d.ValidateService()
 	if err != nil || result.GroupID != os.Getgid() || result.Socket != DefaultSocketPath || !result.Listeners.DefaultWebhookAllInterfaces {
@@ -67,7 +64,7 @@ func TestDeploymentServiceValidation(t *testing.T) {
 		func(d *Deployment) { d.Webhook.Port = 0 },
 		func(d *Deployment) { d.API.Addresses = []string{"secret-sentinel"} },
 		func(d *Deployment) { d.Database.Path = "" },
-		func(d *Deployment) { d.Provider.ClientSecretFile = "relative" },
+		func(d *Deployment) { d.Provider.CredentialsFile = "relative" },
 		func(d *Deployment) { d.Provider.RedirectURI = "https://example.test/ui/connect/callback?" },
 	} {
 		copy := d

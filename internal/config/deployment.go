@@ -25,10 +25,8 @@ type Deployment struct {
 		GroupID    *int    `yaml:"group_id"`
 	} `yaml:"operator"`
 	Provider struct {
-		ApplicationIDFile   string `yaml:"application_id_file"`
-		ClientSecretFile    string `yaml:"client_secret_file"`
-		ManagementTokenFile string `yaml:"management_token_file"`
-		RedirectURI         string `yaml:"redirect_uri"`
+		CredentialsFile string `yaml:"credentials_file"`
+		RedirectURI     string `yaml:"redirect_uri"`
 	} `yaml:"provider"`
 }
 
@@ -45,7 +43,7 @@ var deploymentFields = map[string]map[string]string{
 	"api":      {"addresses": "strings", "port": "int", "tls_cert_file": "string", "tls_key_file": "string", "trusted_terminator": "bool"},
 	"database": {"path": "string"},
 	"operator": {"socket_path": "string", "group_id": "int"},
-	"provider": {"application_id_file": "string", "client_secret_file": "string", "management_token_file": "string", "redirect_uri": "string"},
+	"provider": {"credentials_file": "string", "redirect_uri": "string"},
 }
 
 // LoadDeployment reads one strictly typed configuration without validating

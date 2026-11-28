@@ -32,9 +32,7 @@ One non-empty YAML mapping, up to 1,048,576 bytes inclusive, with exactly one do
 | `database.path` | string | Required, non-empty. |
 | `operator.socket_path` | string | Optional, default `/run/smartcar-broker/operator.sock`; supplied value must be non-empty, contain no NUL and resolve as a pathname whose absolute form is shorter than 108 bytes. |
 | `operator.group_id` | integer | Optional, non-negative and representable as Go `int`; defaults to daemon process group ID. |
-| `provider.application_id_file` | string | Required absolute path to protected application ID file. |
-| `provider.client_secret_file` | string | Required absolute path to protected client secret file. |
-| `provider.management_token_file` | string | Required absolute path to protected management token file. |
+| `provider.credentials_file` | string | Required absolute path to protected credentials YAML file. |
 | `provider.redirect_uri` | string | Required absolute HTTPS URI with host, exact path `/ui/connect/callback`, no query, userinfo, opaque component or fragment. |
 
 All section values must be mappings. For both listeners reject invalid IPs, multicast addresses, IPv4-mapped IPv6 and duplicate normalized IPs; the API additionally rejects unspecified addresses. The daemon retains existing cert/key file, address bind, redirect reference, socket directory and credential validation. Relative database, socket and TLS file paths retain existing working-directory interpretation; absolute paths are recommended. For a service socket, existing parent-symlink resolution and resulting pathname length, protected-directory and no-overwrite checks also apply. No ownership/mode validation of the YAML file itself is permitted.
@@ -55,17 +53,21 @@ operator:
   socket_path: /run/smartcar-broker/operator.sock
   group_id: 2001
 provider:
-  application_id_file: /etc/smartcar-broker/secrets/application-id
-  client_secret_file: /etc/smartcar-broker/secrets/client-secret
-  management_token_file: /etc/smartcar-broker/secrets/management-token
+  credentials_file: /etc/smartcar-broker/secrets/credentials.yaml
   redirect_uri: https://broker.example.net/ui/connect/callback
 ```
 
-These are illustrative paths and an example hostname, not secrets. Never embed actual credential values in YAML.
+These are illustrative paths and an example hostname, not secrets. Keep actual
+credentials only in the protected credentials file, not the deployment YAML.
+That file is a single mapping of `application_id`, `client_secret`, and
+`management_token`, all required non-empty single-line strings of at most 4096
+bytes. It is at most 32 KiB; unknown or duplicate keys, additional documents,
+anchors, aliases, and explicit tags are rejected. The file must be a
+broker-owned regular file with no group/other access and must not be a symlink.
 
 ## Shared versus invocation-specific validation
 
-Both modes reject unreadable, missing, empty, oversized, malformed or structurally invalid files, invalid field types and any unknown/duplicate field anywhere. A socket command also validates its socket path, then connects with existing kernel-credential authorization. It does **not** validate presence or semantic correctness of service-only values, nor open/stat provider credentials, TLS files or DB; e.g. a typed but nonexistent provider path or out-of-range listener port does not block a CLI invocation. A service validates every service requirement, verifies the three protected files via the existing resolver, opens the selected DB and binds all configured listeners before serving. No legacy application environment value supplies or changes any setting, including omitted ones.
+Both modes reject unreadable, missing, empty, oversized, malformed or structurally invalid deployment files, invalid field types and any unknown/duplicate field anywhere. A socket command also validates its socket path, then connects with existing kernel-credential authorization. It does **not** validate presence or semantic correctness of service-only values, nor open/stat provider credentials, TLS files or DB; e.g. a typed but nonexistent provider path or out-of-range listener port does not block a CLI invocation. A service validates every service requirement, verifies the protected credentials file, opens the selected DB and binds all configured listeners before serving. No legacy application environment value supplies or changes any setting, including omitted ones.
 
 ## Failure and confidentiality contract
 

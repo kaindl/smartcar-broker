@@ -2,7 +2,7 @@
 
 ## Repository evidence and deployment inventory
 
-`cmd/smartcar-broker/main.go` chooses `serve` or the operator CLI and obtains the legacy socket from the environment. `cmd/smartcar-broker/serve.go` loads the remaining deployment settings, checks all three separate protected credential files, and opens SQLite. `internal/config/listeners.go` handles listener defaults and validation. `internal/operator/socket.go` protects the socket and its directory. `internal/broker/model.go` validates redirect URIs and credential references. Existing connection records can contain credential *references* and redirect URI, and the startup threshold and other managed state are DB-managed: leave existing storage behavior intact, not a new YAML source for managed state.
+At the time of this inventory, `cmd/smartcar-broker/main.go` chose `serve` or the operator CLI and obtained the legacy socket from the environment. `cmd/smartcar-broker/serve.go` loaded the remaining deployment settings, checked three separate protected credential files, and opened SQLite. `internal/config/listeners.go` handles listener defaults and validation. `internal/operator/socket.go` protects the socket and its directory. `internal/broker/model.go` validates redirect URIs and credential references. Existing connection records can contain credential *references* and redirect URI, and the startup threshold and other managed state are DB-managed: leave existing storage behavior intact, not a new YAML source for managed state.
 
 | Legacy application environment setting | YAML field |
 |---|---|
@@ -10,7 +10,7 @@
 | `SMARTCAR_BROKER_API_ADDRESSES`, `_PORT`, `_TLS_CERT`, `_TLS_KEY`, `_TRUSTED_TERMINATOR` | corresponding `api.*` fields |
 | `SMARTCAR_BROKER_DATABASE` | `database.path` |
 | `SMARTCAR_BROKER_SOCKET`, `SMARTCAR_BROKER_OPERATOR_GROUP_ID` | `operator.socket_path`, `.group_id` |
-| `SMARTCAR_BROKER_APPLICATION_ID_FILE`, `_CLIENT_SECRET_FILE`, `_MANAGEMENT_TOKEN_FILE` | `provider.application_id_file`, `.client_secret_file`, `.management_token_file` |
+| `SMARTCAR_BROKER_APPLICATION_ID_FILE`, `_CLIENT_SECRET_FILE`, `_MANAGEMENT_TOKEN_FILE` | Copy the three file values into the protected YAML referenced by `provider.credentials_file`. |
 | `SMARTCAR_BROKER_REDIRECT_URI` | `provider.redirect_uri` |
 
 Each abbreviated name above includes the full `SMARTCAR_BROKER_` prefix. See the [contract](contracts/deployment-config.md) for precise types, defaults and validation.

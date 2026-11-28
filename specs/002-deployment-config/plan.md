@@ -14,7 +14,7 @@ Replace application environment-based deployment settings with one selected, str
 
 **Primary Dependencies**: Existing `golang.org/x/crypto`, `golang.org/x/sys`, `modernc.org/sqlite`; propose `go.yaml.in/yaml/v3` v3.0.6 for YAML, subject to the pre-adoption security/license gate in [research.md](research.md). No dependency is added in this phase.
 
-**Storage**: Operator-provided YAML file, three separately protected credential files, and existing SQLite database. Only deployment settings enter YAML; existing DB-managed settings/state stay in SQLite.
+**Storage**: Operator-provided deployment YAML, one separately protected credentials YAML file, and existing SQLite database. Existing DB-managed settings/state stay in SQLite. (The original implementation plan used three credential files; these were subsequently consolidated.)
 
 **Testing**: Go package tests plus `tests/contract` and `tests/integration`; contract-first red/green gate below, followed by `go test ./...` and `go test -race ./...`. Exercise a built binary for command and deployment contracts.
 

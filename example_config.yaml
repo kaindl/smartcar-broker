@@ -13,7 +13,5 @@ operator:
   socket_path: /run/smartcar-broker/operator.sock
   group_id: 2001
 provider:
-  application_id_file: /etc/smartcar-broker/secrets/application-id
-  client_secret_file: /etc/smartcar-broker/secrets/client-secret
-  management_token_file: /etc/smartcar-broker/secrets/management-token
+  credentials_file: /etc/smartcar-broker/secrets/credentials.yaml
   redirect_uri: https://broker.example.net/ui/connect/callback

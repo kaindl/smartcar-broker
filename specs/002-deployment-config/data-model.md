@@ -20,7 +20,7 @@ One selected YAML mapping holds optional typed sections `webhook`, `api`, `datab
 
 ## Provider references
 
-`provider.application_id_file`, `provider.client_secret_file`, and `provider.management_token_file` are required service strings naming absolute file paths, not secret values. `provider.redirect_uri` is a required service HTTPS URI with host, no userinfo, fragment or query, and exact path `/ui/connect/callback`. Existing credential resolution requires broker-owned regular files, no group/other access, no symlink following, and a non-empty single-line value up to 4096 bytes; failures are safe and prevent startup. The CLI never opens or stats these paths.
+`provider.credentials_file` is a required absolute path to a separate protected YAML file containing `application_id`, `client_secret`, and `management_token`. The broker requires a broker-owned regular file, no group/other access, no symlink following, a maximum file size of 32 KiB, and non-empty single-line string values up to 4096 bytes. Existing connection records retain their original file references, which remain resolvable. `provider.redirect_uri` is a required service HTTPS URI with host, no userinfo, fragment or query, and exact path `/ui/connect/callback`. Failures are safe and prevent startup. The CLI never opens or stats the credentials file.
 
 ## Lifecycle and validation
 

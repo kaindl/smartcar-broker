@@ -60,17 +60,13 @@ func (d Deployment) ValidateService() (ServiceConfig, error) {
 	if d.Operator.GroupID != nil {
 		result.GroupID = *d.Operator.GroupID
 	}
-	for i, entry := range []struct{ field, path string }{
-		{"provider.application_id_file", d.Provider.ApplicationIDFile},
-		{"provider.client_secret_file", d.Provider.ClientSecretFile},
-		{"provider.management_token_file", d.Provider.ManagementTokenFile},
-	} {
-		if !filepath.IsAbs(entry.path) {
-			return ServiceConfig{}, fmt.Errorf("%s must be an absolute path", entry.field)
-		}
-		reference, err := broker.ParseSecretReference("file:" + entry.path)
+	if !filepath.IsAbs(d.Provider.CredentialsFile) {
+		return ServiceConfig{}, errors.New("provider.credentials_file must be an absolute path")
+	}
+	for i, field := range []string{"application_id", "client_secret", "management_token"} {
+		reference, err := broker.ParseSecretReference("yaml-file:" + d.Provider.CredentialsFile + "#" + field)
 		if err != nil {
-			return ServiceConfig{}, fmt.Errorf("%s is invalid", entry.field)
+			return ServiceConfig{}, errors.New("provider.credentials_file is invalid")
 		}
 		result.References[i] = reference
 	}

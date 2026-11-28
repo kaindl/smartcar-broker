@@ -41,7 +41,7 @@ func TestDeploymentConfigContract(t *testing.T) {
 		{"--config=" + configPath, "status"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
-			out, err := run(valid+"provider:\n  client_secret_file: /inaccessible/secret\n", args,
+			out, err := run(valid+"provider:\n  credentials_file: /inaccessible/secret\n", args,
 				"SMARTCAR_BROKER_SOCKET=/invalid/legacy.sock")
 			if err != nil || !strings.Contains(out, "Connection: active") {
 				t.Fatalf("selected YAML socket not used: %v: %s", err, out)
@@ -128,7 +128,7 @@ func TestDeploymentConfigContract(t *testing.T) {
 		}
 	})
 	t.Run("CLI ignores service semantics", func(t *testing.T) {
-		out, err := run(valid+"api: {port: 99999}\nprovider: {redirect_uri: bad, application_id_file: /inaccessible}\n",
+		out, err := run(valid+"api: {port: 99999}\nprovider: {redirect_uri: bad, credentials_file: /inaccessible}\n",
 			[]string{"--config", configPath, "status"})
 		if err != nil || !strings.Contains(out, "Connection: active") {
 			t.Fatalf("CLI rejected typed service-only settings: %v: %s", err, out)
@@ -234,7 +234,7 @@ func TestDeploymentConfigContract(t *testing.T) {
 		webhook := "webhook: {port: 8443, trusted_terminator: true}\n"
 		api := "api: {addresses: [127.0.0.1], port: 8444, trusted_terminator: true}\n"
 		database := fmt.Sprintf("database: {path: %q}\n", db)
-		provider := "provider: {application_id_file: /a, client_secret_file: /b, management_token_file: /c, redirect_uri: 'https://example.test/ui/connect/callback'}\n"
+		provider := "provider: {credentials_file: /a, redirect_uri: 'https://example.test/ui/connect/callback'}\n"
 		tests := map[string]struct{ content, field string }{
 			"missing webhook port":     {"webhook: {trusted_terminator: true}\n" + api + database + provider, "webhook.port"},
 			"port out of range":        {"webhook: {port: 65536, trusted_terminator: true}\n" + api + database + provider, "webhook.port"},
@@ -247,8 +247,8 @@ func TestDeploymentConfigContract(t *testing.T) {
 			"ambiguous TLS":            {"webhook: {port: 8443, tls_cert_file: cert, tls_key_file: key, trusted_terminator: true}\n" + api + database + provider, "webhook.trusted_terminator"},
 			"empty TLS key":            {"webhook: {port: 8443, tls_key_file: ''}\n" + api + database + provider, "webhook.tls_key_file"},
 			"missing database":         {webhook + api + provider, "database.path"},
-			"relative credential":      {webhook + api + database + "provider: {application_id_file: relative, client_secret_file: /b, management_token_file: /c, redirect_uri: 'https://example.test/ui/connect/callback'}\n", "provider.application_id_file"},
-			"redirect query":           {webhook + api + database + "provider: {application_id_file: /a, client_secret_file: /b, management_token_file: /c, redirect_uri: 'https://example.test/ui/connect/callback?secret-sentinel'}\n", "provider.redirect_uri"},
+			"relative credential":      {webhook + api + database + "provider: {credentials_file: relative, redirect_uri: 'https://example.test/ui/connect/callback'}\n", "provider.credentials_file"},
+			"redirect query":           {webhook + api + database + "provider: {credentials_file: /a, redirect_uri: 'https://example.test/ui/connect/callback?secret-sentinel'}\n", "provider.redirect_uri"},
 		}
 		for name, test := range tests {
 			t.Run(name, func(t *testing.T) {
@@ -266,7 +266,7 @@ func TestDeploymentConfigContract(t *testing.T) {
 		webhook := "webhook: {port: 8443, trusted_terminator: true}\n"
 		api := "api: {addresses: [127.0.0.1], port: 8444, trusted_terminator: true}\n"
 		database := fmt.Sprintf("database: {path: %q}\n", filepath.Join(dir, "environment-must-not-create.db"))
-		provider := "provider: {application_id_file: /a, client_secret_file: /b, management_token_file: /c, redirect_uri: 'https://example.test/ui/connect/callback'}\n"
+		provider := "provider: {credentials_file: /a, redirect_uri: 'https://example.test/ui/connect/callback'}\n"
 		legacy := []string{
 			"SMARTCAR_BROKER_WEBHOOK_PORT=8443", "SMARTCAR_BROKER_WEBHOOK_TRUSTED_TERMINATOR=true",
 			"SMARTCAR_BROKER_API_ADDRESSES=127.0.0.1", "SMARTCAR_BROKER_API_PORT=8444", "SMARTCAR_BROKER_API_TRUSTED_TERMINATOR=true",
@@ -278,7 +278,7 @@ func TestDeploymentConfigContract(t *testing.T) {
 			"webhook":  {api + database + provider, "webhook.port"},
 			"api":      {webhook + database + provider, "api.addresses"},
 			"database": {webhook + api + provider, "database.path"},
-			"provider": {webhook + api + database, "provider.application_id_file"},
+			"provider": {webhook + api + database, "provider.credentials_file"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				out, err := run(test.content, []string{"--config", configPath, "serve"}, legacy...)
@@ -289,73 +289,66 @@ func TestDeploymentConfigContract(t *testing.T) {
 		}
 	})
 	t.Run("service fails safely when protected credentials are missing", func(t *testing.T) {
-		content := fmt.Sprintf("webhook:\n  port: 8443\n  trusted_terminator: true\napi:\n  addresses: [127.0.0.1]\n  port: 8444\n  trusted_terminator: true\ndatabase:\n  path: %q\nprovider:\n  application_id_file: %q\n  client_secret_file: %q\n  management_token_file: %q\n  redirect_uri: https://example.test/ui/connect/callback\n",
-			filepath.Join(dir, "broker.db"), filepath.Join(dir, "missing-app"), filepath.Join(dir, "missing-secret"), filepath.Join(dir, "missing-token"))
+		content := fmt.Sprintf("webhook:\n  port: 8443\n  trusted_terminator: true\napi:\n  addresses: [127.0.0.1]\n  port: 8444\n  trusted_terminator: true\ndatabase:\n  path: %q\nprovider:\n  credentials_file: %q\n  redirect_uri: https://example.test/ui/connect/callback\n",
+			filepath.Join(dir, "broker.db"), filepath.Join(dir, "missing-credentials"))
 		out, err := run(content, []string{"--config", configPath, "serve"})
-		if err == nil || !strings.Contains(out, "provider.application_id_file") || strings.Contains(out, "secret-sentinel") {
+		if err == nil || !strings.Contains(out, "provider.credentials_file") || strings.Contains(out, "secret-sentinel") {
 			t.Fatalf("missing credentials did not fail safely: %v: %s", err, out)
 		}
 	})
-	t.Run("each protected credential is validated before startup", func(t *testing.T) {
-		for index, field := range []string{"provider.application_id_file", "provider.client_secret_file", "provider.management_token_file"} {
-			for _, failure := range []string{"missing", "directory", "insecure", "unreadable", "empty", "multiline", "oversized", "symlink"} {
-				t.Run(fmt.Sprintf("%d-%s", index+1, failure), func(t *testing.T) {
-					if failure == "unreadable" && os.Geteuid() == 0 {
-						t.Skip("root can read files regardless of owner read permission")
-					}
-					fixture := t.TempDir()
-					paths := []string{filepath.Join(fixture, "app"), filepath.Join(fixture, "secret"), filepath.Join(fixture, "token")}
-					for _, path := range paths {
-						if err := os.WriteFile(path, []byte("valid-credential"), 0o600); err != nil {
-							t.Fatal(err)
-						}
-					}
-					target := paths[index]
-					if err := os.Remove(target); err != nil {
+	t.Run("protected credential file is validated before startup", func(t *testing.T) {
+		for _, failure := range []string{"missing", "directory", "insecure", "unreadable", "empty", "malformed", "oversized", "symlink"} {
+			t.Run(failure, func(t *testing.T) {
+				if failure == "unreadable" && os.Geteuid() == 0 {
+					t.Skip("root can read files regardless of owner read permission")
+				}
+				fixture := t.TempDir()
+				target := filepath.Join(fixture, "credentials.yaml")
+				switch failure {
+				case "directory":
+					if err := os.Mkdir(target, 0o700); err != nil {
 						t.Fatal(err)
 					}
-					switch failure {
-					case "directory":
-						if err := os.Mkdir(target, 0o700); err != nil {
-							t.Fatal(err)
-						}
-					case "insecure":
-						if err := os.WriteFile(target, []byte("secret-sentinel"), 0o644); err != nil {
-							t.Fatal(err)
-						}
-					case "unreadable":
-						if err := os.WriteFile(target, []byte("secret-sentinel"), 0o000); err != nil {
-							t.Fatal(err)
-						}
-					case "empty", "multiline", "oversized":
-						value := ""
-						if failure == "multiline" {
-							value = "secret-sentinel\nsecond-line"
-						} else if failure == "oversized" {
-							value = "secret-sentinel" + strings.Repeat("x", 4096)
-						}
-						if err := os.WriteFile(target, []byte(value), 0o600); err != nil {
-							t.Fatal(err)
-						}
-					case "symlink":
-						if err := os.Symlink(paths[(index+1)%3], target); err != nil {
-							t.Fatal(err)
-						}
+				case "insecure":
+					if err := os.WriteFile(target, []byte("secret-sentinel"), 0o644); err != nil {
+						t.Fatal(err)
 					}
-					db := filepath.Join(fixture, "must-not-exist.db")
-					content := fmt.Sprintf("webhook: {port: 8443, trusted_terminator: true}\n"+
-						"api: {addresses: [127.0.0.1], port: 8444, trusted_terminator: true}\n"+
-						"database: {path: %q}\nprovider: {application_id_file: %q, client_secret_file: %q, management_token_file: %q, redirect_uri: 'https://example.test/ui/connect/callback'}\n",
-						db, paths[0], paths[1], paths[2])
-					out, err := run(content, []string{"--config", configPath, "serve"})
-					if err == nil || !strings.Contains(out, field) || strings.Contains(out, "secret-sentinel") || strings.Contains(out, target) {
-						t.Fatalf("credential failure not safely reported: %v: %s", err, out)
+				case "unreadable":
+					if err := os.WriteFile(target, []byte("secret-sentinel"), 0o000); err != nil {
+						t.Fatal(err)
 					}
-					if _, err := os.Stat(db); !os.IsNotExist(err) {
-						t.Fatalf("database created before credential validation: %v", err)
+				case "empty", "malformed", "oversized":
+					value := ""
+					if failure == "malformed" {
+						value = "client_secret: [secret-sentinel"
+					} else if failure == "oversized" {
+						value = "secret-sentinel" + strings.Repeat("x", 32768)
 					}
-				})
-			}
+					if err := os.WriteFile(target, []byte(value), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				case "symlink":
+					other := filepath.Join(fixture, "other")
+					if err := os.WriteFile(other, []byte("application_id: app\nclient_secret: secret\nmanagement_token: token\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(other, target); err != nil {
+						t.Fatal(err)
+					}
+				}
+				db := filepath.Join(fixture, "must-not-exist.db")
+				content := fmt.Sprintf("webhook: {port: 8443, trusted_terminator: true}\n"+
+					"api: {addresses: [127.0.0.1], port: 8444, trusted_terminator: true}\n"+
+					"database: {path: %q}\nprovider: {credentials_file: %q, redirect_uri: 'https://example.test/ui/connect/callback'}\n",
+					db, target)
+				out, err := run(content, []string{"--config", configPath, "serve"})
+				if err == nil || !strings.Contains(out, "provider.credentials_file") || strings.Contains(out, "secret-sentinel") || strings.Contains(out, target) {
+					t.Fatalf("credential failure not safely reported: %v: %s", err, out)
+				}
+				if _, err := os.Stat(db); !os.IsNotExist(err) {
+					t.Fatalf("database created before credential validation: %v", err)
+				}
+			})
 		}
 	})
 }

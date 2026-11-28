@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 
+	"go.yaml.in/yaml/v3"
 	"smartcar-broker/internal/broker"
 	"smartcar-broker/internal/config"
 	"smartcar-broker/internal/ingress"
@@ -31,8 +32,25 @@ func (fileSecrets) ResolveSecret(ctx context.Context, reference broker.SecretRef
 	if ctx == nil || ctx.Err() != nil {
 		return nil, errors.New("secret resolution requires an active context")
 	}
-	path, ok := strings.CutPrefix(reference.String(), "file:")
-	if !ok || !filepath.IsAbs(path) {
+	path, yamlFile := strings.CutPrefix(reference.String(), "yaml-file:")
+	field := ""
+	if yamlFile {
+		index := strings.LastIndexByte(path, '#')
+		if index < 0 {
+			return nil, errors.New("invalid credential reference")
+		}
+		path, field = path[:index], path[index+1:]
+		if field != "application_id" && field != "client_secret" && field != "management_token" {
+			return nil, errors.New("invalid credential reference")
+		}
+	} else {
+		var ok bool
+		path, ok = strings.CutPrefix(reference.String(), "file:")
+		if !ok {
+			return nil, errors.New("secret reference must be an absolute file path")
+		}
+	}
+	if !filepath.IsAbs(path) {
 		return nil, errors.New("secret reference must be an absolute file path")
 	}
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -49,9 +67,17 @@ func (fileSecrets) ResolveSecret(ctx context.Context, reference broker.SecretRef
 	if !ok || stat.Uid != uint32(os.Geteuid()) {
 		return nil, errors.New("secret file must be owned by the broker user")
 	}
-	value, err := io.ReadAll(io.LimitReader(file, 4098))
+	limit := int64(4098)
+	if yamlFile {
+		limit = 32769
+	}
+	value, err := io.ReadAll(io.LimitReader(file, limit))
 	if err != nil {
 		return nil, errors.New("cannot read protected secret file")
+	}
+	if yamlFile {
+		defer clear(value)
+		return credentialYAML(value, field)
 	}
 	value = bytes.TrimSuffix(value, []byte("\n"))
 	value = bytes.TrimSuffix(value, []byte("\r"))
@@ -60,6 +86,46 @@ func (fileSecrets) ResolveSecret(ctx context.Context, reference broker.SecretRef
 		return nil, errors.New("secret file has invalid contents")
 	}
 	return value, nil
+}
+
+func credentialYAML(data []byte, selected string) ([]byte, error) {
+	if len(data) > 32768 {
+		return nil, errors.New("credential YAML exceeds size limit")
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	var document, extra yaml.Node
+	if err := decoder.Decode(&document); err != nil || len(document.Content) != 1 {
+		return nil, errors.New("invalid credential YAML")
+	}
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("credential YAML must contain one document")
+	}
+	root := document.Content[0]
+	if root.Kind != yaml.MappingNode || root.Anchor != "" || root.Style&yaml.TaggedStyle != 0 {
+		return nil, errors.New("credential YAML must be a mapping without anchors or tags")
+	}
+	allowed := map[string]bool{"application_id": true, "client_secret": true, "management_token": true}
+	values := make(map[string]string, 3)
+	for i := 0; i < len(root.Content); i += 2 {
+		key, value := root.Content[i], root.Content[i+1]
+		if key.Kind != yaml.ScalarNode || key.Tag != "!!str" || key.Anchor != "" || key.Style&yaml.TaggedStyle != 0 || !allowed[key.Value] {
+			return nil, errors.New("credential YAML contains an invalid or unknown field")
+		}
+		if _, exists := values[key.Value]; exists {
+			return nil, fmt.Errorf("credential YAML field %s is duplicated", key.Value)
+		}
+		if value.Kind != yaml.ScalarNode || value.Tag != "!!str" || value.Anchor != "" || value.Style&yaml.TaggedStyle != 0 ||
+			len(value.Value) == 0 || len(value.Value) > 4096 || strings.ContainsAny(value.Value, "\r\n\x00") {
+			return nil, fmt.Errorf("credential YAML field %s must be a non-empty single-line string of at most 4096 bytes", key.Value)
+		}
+		values[key.Value] = value.Value
+	}
+	for _, field := range []string{"application_id", "client_secret", "management_token"} {
+		if _, exists := values[field]; !exists {
+			return nil, fmt.Errorf("credential YAML field %s is required", field)
+		}
+	}
+	return []byte(values[selected]), nil
 }
 
 func newHTTPHandlers(db *sql.DB, managementToken string, connect *broker.ConnectService, vehicles operator.VehicleDiscoverer) (http.Handler, http.Handler) {
@@ -96,12 +162,11 @@ func runServer(ctx context.Context, settings config.ServiceConfig) error {
 	listeners, databasePath, socketPath, groupID := settings.Listeners, settings.Database, settings.Socket, settings.GroupID
 	references, redirect := settings.References, settings.RedirectURI
 	resolver := fileSecrets{}
-	fields := [...]string{"provider.application_id_file", "provider.client_secret_file", "provider.management_token_file"}
 	var managementToken []byte
 	for i, reference := range references {
 		secret, err := resolver.ResolveSecret(ctx, reference)
 		if err != nil {
-			return fmt.Errorf("%s: %w", fields[i], err)
+			return fmt.Errorf("provider.credentials_file: %w", err)
 		}
 		if i == 2 {
 			managementToken = secret

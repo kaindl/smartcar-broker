@@ -83,13 +83,14 @@ trusted HTTPS terminator:
 | Private API/UI listener   | `api.port` and `api.addresses`; TLS settings below                                                                                                                     |
 | Persistent database       | `database.path` (required path)                                                                                                                                        |
 | Local operator socket     | `operator.socket_path` (optional; defaults to `/run/smartcar-broker/operator.sock`) and `operator.group_id` (optional numeric group ID; defaults to the process group) |
-| Smartcar provider         | `provider.application_id_file`, `provider.client_secret_file`, and `provider.management_token_file` (required absolute paths to protected files)                       |
+| Smartcar provider         | `provider.credentials_file` (required absolute path to the protected credentials YAML file)                                                                            |
 | Smartcar Connect callback | `provider.redirect_uri` (required registered HTTPS URL with path `/ui/connect/callback` and no query or fragment)                                                      |
 
-Secret files must be regular files owned by the broker user, inaccessible to
-group and other users, not symbolic links, and contain one non-empty line of at
-most 4096 bytes. Do not put provider secrets in YAML, source control,
-command-line arguments, or logs. Configure the
+The credentials YAML file must be a regular file owned by the broker user,
+inaccessible to group and other users, and not a symbolic link. It contains
+exactly the three string fields shown below; each value must be non-empty,
+single-line, and at most 4096 bytes. The file is limited to 32 KiB.
+Keep this file out of source control, command-line arguments, and logs. Configure the
 Smartcar dashboard to deliver callbacks to the public
 `https://<public-host>/webhooks/smartcar` URL.
 
@@ -121,10 +122,17 @@ operator:
   socket_path: /run/smartcar-broker/operator.sock
   group_id: 2001
 provider:
-  application_id_file: /etc/smartcar-broker/secrets/application-id
-  client_secret_file: /etc/smartcar-broker/secrets/client-secret
-  management_token_file: /etc/smartcar-broker/secrets/management-token
+  credentials_file: /etc/smartcar-broker/secrets/credentials.yaml
   redirect_uri: https://broker.example.net/ui/connect/callback
+```
+
+Example protected credentials file (use actual values from Smartcar and quote
+them as YAML strings):
+
+```yaml
+application_id: "your-application-id"
+client_secret: "your-client-secret"
+management_token: "your-management-token"
 ```
 
 ```sh
@@ -143,17 +151,11 @@ The YAML file is limited to 1 MiB and one document; unknown or duplicate keys,
 nulls, aliases, anchors and explicit tags are rejected. Administrators must
 protect the file and its directory; the application does not enforce its owner
 or permissions. Read access is still enforced by the operating system. Keep
-credentials in the separate protected files.
+credentials only in the separate protected credentials file.
 Configuration failures identify the selected file and an error category without
 printing file contents or credential values; invalid structure is rejected
 before the service opens the database or the CLI connects to its socket.
 
-To migrate, copy the existing environment settings into their corresponding
-YAML fields above (the [migration mapping](specs/002-deployment-config/research.md#repository-evidence-and-deployment-inventory)
-lists every legacy variable), keep the same database and credential paths, and
-remove the old service environment settings. The broker does not use them as
-overrides or fallbacks. Existing database-managed settings and records remain
-in SQLite.
 Existing connection records keep their stored credential references and
 redirect; a new Connect flow uses the configured references and callback.
 Use the same file with the daemon and CLI; relative paths resolve from the

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,18 +194,76 @@ func TestFileSecretsRequireProtectedRegularFiles(t *testing.T) {
 	}
 }
 
+func TestCredentialYAMLResolution(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credentials#test.yaml")
+	valid := "application_id: application-example\nclient_secret: secret-example\nmanagement_token: token-example\n"
+	if err := os.WriteFile(path, []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for field, want := range map[string]string{
+		"application_id": "application-example", "client_secret": "secret-example", "management_token": "token-example",
+	} {
+		ref, err := broker.ParseSecretReference("yaml-file:" + path + "#" + field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret, err := (fileSecrets{}).ResolveSecret(context.Background(), ref)
+		if err != nil || string(secret) != want {
+			t.Fatalf("%s resolution failed: %v", field, err)
+		}
+		clear(secret)
+	}
+	for name, input := range map[string]string{
+		"missing":    "application_id: secret-sentinel\nclient_secret: secret-example\n",
+		"duplicate":  valid + "client_secret: secret-sentinel\n",
+		"unknown":    valid + "secret-sentinel: value\n",
+		"wrong type": "application_id: 123\nclient_secret: secret-sentinel\nmanagement_token: token\n",
+		"empty":      "application_id: ''\nclient_secret: secret-sentinel\nmanagement_token: token\n",
+		"multiline":  "application_id: app\nclient_secret: \"secret-sentinel\\nvalue\"\nmanagement_token: token\n",
+		"alias":      "application_id: &x secret-sentinel\nclient_secret: *x\nmanagement_token: token\n",
+		"tag":        "application_id: !!str secret-sentinel\nclient_secret: value\nmanagement_token: token\n",
+		"documents":  valid + "---\nsecret-sentinel\n",
+		"too long":   "application_id: " + strings.Repeat("x", 4097) + "\nclient_secret: secret-sentinel\nmanagement_token: token\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ref, err := broker.ParseSecretReference("yaml-file:" + path + "#application_id")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = (fileSecrets{}).ResolveSecret(context.Background(), ref)
+			if err == nil || strings.Contains(err.Error(), "secret-sentinel") {
+				t.Fatalf("invalid credential YAML not rejected safely: %v", err)
+			}
+		})
+	}
+	boundary := "application_id: " + strings.Repeat("x", 4096) + "\nclient_secret: secret\nmanagement_token: token\n#"
+	boundary += strings.Repeat("x", 32768-len(boundary))
+	if err := os.WriteFile(path, []byte(boundary), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := broker.ParseSecretReference("yaml-file:" + path + "#application_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := (fileSecrets{}).ResolveSecret(context.Background(), ref)
+	if err != nil || len(secret) != 4096 {
+		t.Fatalf("inclusive credential size limits rejected: %v", err)
+	}
+	clear(secret)
+}
+
 func TestRunServerSeparatesRoutesAndShutsDown(t *testing.T) {
 	dir := t.TempDir()
 	socketDir := filepath.Join(dir, "socket")
 	if err := os.Mkdir(socketDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	paths := make([]string, 3)
-	for i := range paths {
-		paths[i] = filepath.Join(dir, fmt.Sprintf("secret-%d", i))
-		if err := os.WriteFile(paths[i], []byte("example-credential"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	credentials := filepath.Join(dir, "credentials.yaml")
+	if err := os.WriteFile(credentials, []byte("application_id: example-app\nclient_secret: example-secret\nmanagement_token: example-token\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	ports := make([]int, 2)
 	leases := make([]net.Listener, 2)
@@ -224,8 +283,8 @@ func TestRunServerSeparatesRoutesAndShutsDown(t *testing.T) {
 	yaml := fmt.Sprintf("webhook: {addresses: [127.0.0.1], port: %d, trusted_terminator: true}\n"+
 		"api: {addresses: [127.0.0.1], port: %d, trusted_terminator: true}\n"+
 		"database: {path: %q}\noperator: {socket_path: %q}\n"+
-		"provider: {application_id_file: %q, client_secret_file: %q, management_token_file: %q, redirect_uri: 'https://127.0.0.1/ui/connect/callback'}\n",
-		ports[0], ports[1], filepath.Join(dir, "broker.db"), socketPath, paths[0], paths[1], paths[2])
+		"provider: {credentials_file: %q, redirect_uri: 'https://127.0.0.1/ui/connect/callback'}\n",
+		ports[0], ports[1], filepath.Join(dir, "broker.db"), socketPath, credentials)
 	if err := os.WriteFile(configPath, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}

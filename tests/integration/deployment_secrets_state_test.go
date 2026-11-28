@@ -24,12 +24,9 @@ func TestDeploymentProcessRestartPreservesState(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", binary, "../../cmd/smartcar-broker").CombinedOutput(); err != nil {
 		t.Fatalf("build broker: %v: %s", err, out)
 	}
-	credentials := make([]string, 3)
-	for i := range credentials {
-		credentials[i] = filepath.Join(dir, fmt.Sprintf("credential-%d", i))
-		if err := os.WriteFile(credentials[i], []byte("dummy-credential"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	credentials := filepath.Join(dir, "credentials.yaml")
+	if err := os.WriteFile(credentials, []byte("application_id: dummy-application\nclient_secret: dummy-secret\nmanagement_token: dummy-token\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	ports := make([]int, 2)
 	leases := make([]net.Listener, len(ports))
@@ -66,8 +63,8 @@ func TestDeploymentProcessRestartPreservesState(t *testing.T) {
 	config := fmt.Sprintf("webhook: {addresses: [127.0.0.1], port: %d, trusted_terminator: true}\n"+
 		"api: {addresses: [127.0.0.1], port: %d, trusted_terminator: true}\n"+
 		"database: {path: %q}\noperator: {socket_path: %q}\n"+
-		"provider: {application_id_file: %q, client_secret_file: %q, management_token_file: %q, redirect_uri: 'https://example.test/ui/connect/callback'}\n",
-		ports[0], ports[1], dbPath, socketPath, credentials[0], credentials[1], credentials[2])
+		"provider: {credentials_file: %q, redirect_uri: 'https://example.test/ui/connect/callback'}\n",
+		ports[0], ports[1], dbPath, socketPath, credentials)
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
