@@ -152,6 +152,8 @@ To migrate, copy the existing environment settings into their corresponding
 YAML fields above, keep the same database and credential paths, and remove the
 old service environment settings. The broker does not use them as overrides or
 fallbacks. Existing database-managed settings and records remain in SQLite.
+Existing connection records keep their stored credential references and
+redirect; a new Connect flow uses the configured references and callback.
 Use the same file with the daemon and CLI; relative paths resolve from the
 process working directory. See the [deployment contract](specs/002-deployment-config/contracts/deployment-config.md)
 for the complete schema and the [validation quickstart](specs/002-deployment-config/quickstart.md)

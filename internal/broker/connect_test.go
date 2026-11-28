@@ -94,7 +94,8 @@ func TestConnectStartBindsOnlyStateDigestToOperatorSessionAndCompletesOnce(t *te
 		t.Fatal(err)
 	}
 	state := parsed.Query().Get("state")
-	if len(state) != 43 || parsed.Query().Get("response_type") != "none" {
+	if len(state) != 43 || parsed.Query().Get("response_type") != "none" ||
+		parsed.Query().Get("redirect_uri") != "https://broker.example.invalid/ui/connect/callback" {
 		t.Fatalf("unexpected Smartcar Connect redirect: %s", connectURL)
 	}
 	digest := sha256.Sum256([]byte(state))
@@ -113,8 +114,10 @@ func TestConnectStartBindsOnlyStateDigestToOperatorSessionAndCompletesOnce(t *te
 	}
 	connection, err := GetConnection(ctx, db)
 	if err != nil || connection.State != ConnectionIncomplete ||
-		connection.ApplicationIDReference.IsZero() || connection.ClientSecretReference.IsZero() ||
-		connection.ManagementTokenReference.IsZero() || connection.RedirectURI.IsZero() {
+		connection.ApplicationIDReference.String() != "file:/run/credentials/app-id" ||
+		connection.ClientSecretReference.String() != "file:/run/credentials/client-secret" ||
+		connection.ManagementTokenReference.String() != "file:/run/credentials/management-token" ||
+		connection.RedirectURI.String() != "https://broker.example.invalid/ui/connect/callback" {
 		t.Fatalf("incomplete connection was not durably initialized: %+v, %v", connection, err)
 	}
 
