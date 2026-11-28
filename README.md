@@ -91,8 +91,9 @@ trusted HTTPS terminator:
 | Smartcar Connect callback | `provider.redirect_uri` (required registered HTTPS URL with path `/ui/connect/callback` and no query or fragment) |
 
 Secret files must be regular files owned by the broker user, inaccessible to
-group and other users, and contain a single-line value. Do not put provider
-secrets in source control, command-line arguments, or logs. Configure the
+group and other users, not symbolic links, and contain one non-empty line of at
+most 4096 bytes. Do not put provider secrets in YAML, source control,
+command-line arguments, or logs. Configure the
 Smartcar dashboard to deliver callbacks to the public
 `https://<public-host>/webhooks/smartcar` URL.
 
