@@ -236,6 +236,22 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /ui/vehicles/cleanup:
+    post:
+      operationId: retryVehicleCleanup
+      description: >-
+        Retry deletion for an already unregistered vehicle with pending cleanup.
+        Reports the outcome without registering the vehicle or requesting
+        Smartcar data. Deduplication markers are retained.
+      security: [{operatorSession: []}]
+      requestBody: {$ref: '#/components/requestBodies/VehicleForm'}
+      responses:
+        '303': {description: Redirect to dashboard with cleanup outcome, headers: {Location: {schema: {type: string}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /ui/tokens/create:
     post:
       operationId: createToken

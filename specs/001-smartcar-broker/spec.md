@@ -14,7 +14,7 @@
 
 - Q: How should Smartcar webhook callbacks reach the broker while local client access remains private? → A: Expose the broker's webhook ingress publicly for Smartcar callbacks; keep the client API and UI private for local-client polling, with no intermediary or polling-only substitute.
 - Q: Which evcc-oriented telemetry belongs in the first release? → A: Core telemetry: charge level, range, charging state, and charge limit when available.
-- Q: What should authorize operator actions in the web UI and CLI, separately from client API app tokens? → A: The CLI is available only on the local console, with OS user management providing authorization; the web UI requires operator authorization.
+- Q: What should authorize operator actions in the web UI and CLI, separately from client API app tokens? → A: OS user management provides CLI authorization; the web UI requires operator authorization. See the 2026-11-28 clarification for supported console sessions.
 - Q: Where can an operator initiate Smartcar authorization? → A: Only from the web UI; the CLI does not initiate Smartcar authorization.
 - Q: Should the configured startup freshness threshold persist across broker restarts? → A: Yes; configuration changes persist across restarts until changed.
 - Q: When may the broker poll Smartcar? → A: Only as a one-time startup initialization after a broker restart. Poll registered vehicles with no cached data to fetch initial values, and poll registered vehicles with cached data only when the latest cached data is older than the configurable freshness threshold (default 5 minutes); there is no periodic polling while the broker remains running.
@@ -25,6 +25,20 @@
 - Q: Should an all-interface listen address cover both IPv4 and IPv6, or should each address family be configured separately? → A: The webhook all-interface address covers both IPv4 and IPv6 where available.
 - Q: If an interface has no TLS certificate configured, when may its traffic be served without TLS directly at the broker? → A: Allow plaintext between the broker and an operator-configured trusted TLS terminator, but require HTTPS on the client-facing path for both interfaces.
 - Q: If the broker cannot bind one of several configured IPv4 or IPv6 addresses, should it stop or serve on the addresses that did bind? → A: Fail startup if any configured address cannot be bound.
+
+### Session 2026-11-28
+
+- Q: Which console sessions may operators use for the CLI? → A: Authorized operators may use a local TTY, a graphical terminal, or an SSH session.
+- Q: Which OS users should be allowed to perform CLI operator actions? → A: Administrators designate authorized OS users or groups.
+- Q: Must the broker deny SSH forwarding of its administrative socket? → A: No; SSH socket-forwarding policy is outside the broker's security boundary.
+- Q: Must the broker prevent a malicious authorized shell user from deliberately relaying administrative commands to another machine? → A: No; deliberate misuse by an authorized OS user is outside the broker's security boundary.
+- Q: Is a host administrator with unrestricted root access outside the broker's security boundary? → A: Yes; unrestricted root access is outside the boundary.
+- Q: May an authorized OS user access the broker's local administrative socket directly using software other than the CLI? → A: Yes; direct local access uses the same OS authorization rules.
+- Q: What should happen to a vehicle's cached data when it is unregistered? → A: Delete its cached data; re-registration starts without cached data.
+- Q: When a vehicle is unregistered, what should happen to its stored webhook payload history? → A: Delete its stored payloads while retaining event IDs needed for duplicate detection.
+- Q: If deleting a vehicle's cached data or webhook payloads fails, should unregistering fail as well? → A: Unregister the vehicle and report that deletion failed.
+- Q: If deletion failed, may the operator re-register that vehicle before its old data is successfully deleted? → A: No; block re-registration until cleanup succeeds.
+- Q: How should failed vehicle-data deletion be retried? → A: Retry on broker restart and allow an operator-triggered retry through the UI or CLI.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -55,10 +69,14 @@ An operator uses the web UI to start a Smartcar connection, complete the provide
 
 1. **Given** no active Smartcar connection exists, **When** the operator starts connection from the UI and completes provider authorization, **Then** the UI reports the resulting connection state.
 2. **Given** an active connection has available vehicles, **When** the operator registers a vehicle, **Then** that vehicle appears in the managed-vehicle list and can receive cached data.
-3. **Given** a vehicle is registered, **When** the operator unregisters it, **Then** it is no longer presented as a managed vehicle or served as an active vehicle by the API.
+3. **Given** a vehicle is registered, **When** the operator unregisters it, **Then** it is no longer presented as a managed vehicle or served as an active vehicle by the API, its cached data and stored webhook payloads are deleted, and event IDs needed for duplicate detection are retained.
 4. **Given** provider authorization or vehicle management fails, **When** the operator views the UI, **Then** the failure is reported without falsely showing the requested connection or registration as successful.
 5. **Given** initial web UI operator credentials have been set up through the CLI, **When** an operator presents valid authorization to use an administrative action, **Then** the action is available; requests without valid operator authorization are denied.
 6. **Given** a client has a valid API app token but no web UI operator authorization, **When** it attempts an administrative action, **Then** the UI denies the action.
+7. **Given** a vehicle has been unregistered, **When** it is registered again, **Then** it starts without the previously cached data.
+8. **Given** deletion of an unregistered vehicle's cached data or webhook payloads fails, **When** the operator unregisters it, **Then** the vehicle remains unregistered and the deletion failure is reported.
+9. **Given** deletion of an unregistered vehicle's data has not succeeded, **When** the operator attempts to register it again, **Then** registration is denied until cleanup succeeds.
+10. **Given** deletion failed, **When** the broker restarts or an operator requests a retry through the UI or CLI, **Then** it retries the deletion and reports the outcome.
 
 ### User Story 3 - Refresh stale data at startup and control API access (Priority: P2)
 
@@ -97,6 +115,10 @@ An operator uses the CLI as an alternative to the web UI for every operator-faci
 6. **Given** a CLI operation fails, **When** the operator views its result, **Then** the failure is reported without falsely indicating that the requested change succeeded.
 7. **Given** an operator can manage the broker through the web UI, **When** the operator performs any supported operation other than initiating Smartcar authorization through the CLI, **Then** both interfaces expose equivalent capabilities and produce the same broker state.
 8. **Given** web UI operator authorization has not been initialized, **When** an operator sets up its initial credentials through the CLI, **Then** those credentials can authorize operator use of the UI without creating user accounts or roles, and they remain distinct from client API app tokens.
+9. **Given** an administrator-designated OS user or group member uses a local TTY, graphical terminal, or SSH session, **When** they invoke a supported CLI operation, including initial credential setup, **Then** the operation is available regardless of the console session type.
+10. **Given** an unprivileged OS user is not designated or a member of a designated group, **When** they invoke a CLI operation from any console session type, **Then** the operation is denied.
+11. **Given** an SSH session is used for CLI administration, **When** an authorized operator runs a supported command on the broker host, **Then** the operation is available under the same OS authorization rules.
+12. **Given** an administrator-designated OS user or group member accesses the local administrative socket directly using other software on the broker host, **When** they request a supported operation, **Then** the same OS authorization rules apply.
 
 ### User Story 5 - Configure network interfaces (Priority: P1)
 
@@ -119,13 +141,15 @@ An operator configures the public Smartcar webhook interface and the private loc
 - A webhook is duplicated, delayed, delivered out of order, malformed, or cannot be associated with a registered vehicle.
 - Smartcar temporarily cannot be reached or provider authorization expires during a one-time startup initialization.
 - A vehicle is unregistered while a notification or a startup initialization request for it is in flight.
+- Vehicle-data deletion fails after unregistering; the vehicle remains unregistered, re-registration is blocked, and cleanup can be retried.
 - A registered vehicle has no cached data, partial data, or stale data; during startup initialization, a vehicle without cached data is eligible for an initial-values request regardless of the freshness threshold.
 - An app token is revoked while a client request is in progress.
 - A user attempts an administrative web UI action without valid operator authorization or presents a client API app token instead of operator authorization.
 - Initial web UI operator authorization has not yet been set up through the CLI.
 - A local client or operator attempts to use the client API or UI from outside the configured private-network boundary; the public Smartcar webhook ingress remains separately reachable for callbacks.
 - One or more configured webhook or API listen addresses cannot be bound; the broker fails startup instead of serving on only a subset of the configured addresses.
-- An operator invokes the CLI without permission to manage the broker or attempts to use it to bypass the private-network boundary.
+- A user invokes the CLI without OS permission to manage the broker; authorized SSH access to the CLI does not make the client API or UI publicly reachable.
+- An authorized OS user deliberately relays administrative commands through another mechanism; preventing such misuse is outside the broker's security boundary.
 - Provider data contains an unfamiliar field, an unsupported value, or a value that cannot be represented in the evcc-oriented response.
 - Local storage is unavailable or full when new notification data arrives.
 
@@ -149,9 +173,10 @@ An operator configures the public Smartcar webhook interface and the private loc
 - **FR-014**: The Smartcar webhook ingress MUST be publicly reachable for callbacks. The client API and operator UI MUST remain within the configured private-network boundary, with local clients polling the client API for cached data. Smartcar callbacks MUST target the public webhook ingress, not the private client API or UI; a polling-only substitute or intermediary MUST NOT be required in place of this public ingress.
 - **FR-015**: The broker MUST document its API operations, request and response schemas, and relevant error responses in an OpenAPI description, consistent with the project constitution.
 - **FR-016**: When notifications or a one-time startup initialization request fail, the broker MUST retain any previously cached data and report its age and the latest failure state without presenting stale data as newly received; if no cached data exists, it MUST report that data remains unavailable and identify the latest failure state.
-- **FR-017**: The broker MUST associate accepted notification data only with registered vehicles and MUST not continue serving an unregistered vehicle as active.
+- **FR-017**: The broker MUST associate accepted notification data only with registered vehicles, MUST NOT continue serving an unregistered vehicle as active, and MUST delete its cached data and stored webhook payloads on unregistering while retaining event IDs needed for duplicate detection. If deletion fails, the vehicle MUST remain unregistered, the failure MUST be reported, and re-registration MUST be denied until cleanup succeeds. Re-registration MUST start without the previously cached data.
+- **FR-017a**: The broker MUST preserve pending deletion state across restarts, retry failed deletion on restart, and allow an operator to retry through the UI or CLI. It MUST report the retry outcome without triggering Smartcar polling.
 - **FR-018**: The CLI MUST provide an operator-facing alternative to every operator capability available in the web UI except initiating Smartcar authorization, including viewing connection and managed-vehicle state, registering and unregistering vehicles, managing app tokens, and configuring the startup freshness threshold. CLI operations MUST produce the same broker state and outcomes as their web UI equivalents.
-- **FR-019**: The CLI MUST be available only from the local console. OS user management MUST be sufficient to authorize CLI operator actions. The CLI MUST NOT make the client API or operator capabilities publicly reachable.
+- **FR-019**: The CLI MUST be available to administrator-designated OS users and groups from local TTYs, graphical terminals, and SSH sessions, including for initial credential setup. Direct access to the local administrative socket by other software on the broker host MUST use the same OS authorization rules. OS user management MUST be sufficient to authorize operator actions. The CLI MUST NOT make the client API or web UI publicly reachable.
 - **FR-020**: The web UI MUST require a simple operator authorization mechanism for administrative actions. It MUST NOT provide user-account or role management. Client API app tokens MUST NOT authorize operator actions.
 - **FR-021**: The broker MUST preserve its Smartcar connection, registered vehicles, app tokens, and cached vehicle data across restarts.
 - **FR-022**: The CLI MUST allow an operator to set up the initial credentials used for web UI operator authorization. This setup MUST NOT create user accounts or roles, and the credentials MUST remain distinct from client API app tokens.
@@ -194,7 +219,8 @@ An operator configures the public Smartcar webhook interface and the private loc
 - “Raw” means preserving the payload's data structure, field names, types, and values; insignificant JSON whitespace or byte-for-byte transport framing need not be preserved.
 - An app token is a local client credential with read access to the broker API. The web UI and CLI are administrative surfaces for creating and revoking tokens.
 - Web UI operator authorization is a simple mechanism separate from client API app-token authorization. Initial operator credentials are set up through the CLI; this specification intentionally does not choose their format or prescribe user accounts, roles, or password-recovery flows.
-- The CLI is an additional operator interface with the same capabilities as the web UI except initiating Smartcar authorization, which is available only in the web UI. The CLI is available only from the local console; OS user management provides its authorization. The web UI requires operator authorization, separate from client API app tokens.
+- The CLI is an additional operator interface with the same capabilities as the web UI except initiating Smartcar authorization, which is available only in the web UI. OS-authorized operators can use the CLI from local TTYs, graphical terminals, and SSH sessions. The web UI requires operator authorization, separate from client API app tokens.
+- Administrators control the designated OS users and groups; SSH socket-forwarding policy, unrestricted root access, and deliberate misuse of authorized shell access to relay commands are outside the broker's security boundary.
 - The broker restores its Smartcar connection, registered vehicles, app tokens, cached vehicle data, and configured freshness threshold after a restart.
 - The webhook and local API interfaces have independently configurable listen addresses, ports, and TLS certificates. The webhook defaults to listening on all interfaces; the local API requires an explicit listen address. Configuration syntax, field names, and deployment method are not prescribed.
 - Both interfaces use HTTPS on their client-facing paths. An operator-configured trusted TLS terminator may provide HTTPS, in which case its connection to the broker may use plaintext; if TLS terminates at the broker, each interface uses its own configured certificate.

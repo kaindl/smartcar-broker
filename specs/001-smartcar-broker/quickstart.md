@@ -6,9 +6,9 @@ pass. Record the test environment and results against each success criterion.
 
 ## Prerequisites and setup
 
-- Linux host with physical local console, Go 1.26+ and writable persistent storage. Use a patched Go toolchain; only one broker instance uses the database.
+- Linux host, Go 1.26+ and writable persistent storage. Use a patched Go toolchain; only one broker instance uses the database. Validate operator setup and CLI use from local TTY, graphical terminal, and SSH terminal sessions.
 - Smartcar application with simulated vehicle, appropriate permissions/signals and v4 webhook; provider application ID, client secret and management token stored in owner-restricted secret files, not shell history, source or command-line arguments. Configure the provider's dashboard with the public HTTPS webhook URL and private HTTPS Connect redirect URI. The browser must reach the latter; Smartcar must accept its registered URI.
-- Firewall or TLS termination exposes only `/webhooks/smartcar` on the public listener. Bind UI/client API on a private interface; arrange private TLS. Allow local Unix socket only to broker administrators. No tunnel is required in production. For isolated tests, use a local fake provider and test certificates.
+- Firewall or TLS termination exposes only `/webhooks/smartcar` on the public listener. Bind UI/client API on a private interface; arrange private TLS. Allow the local Unix socket only to administrator-designated OS users/groups. SSH socket-forwarding policy is outside the broker's security boundary. No tunnel is required in production. For isolated tests, use a local fake provider and test certificates.
 - Configure and persist the startup freshness threshold; its default is 5 minutes.
 - Install an OpenAPI 3.0 validator approved for the environment, such as `openapi-spec-validator`, without adding it as a project runtime dependency.
 
@@ -70,15 +70,17 @@ Listener conformance tests must cover the webhook's default IPv4/IPv6 all-interf
 
 ## End-to-end acceptance
 
-1. Start the implemented service using `smartcar-broker serve` with deployment configuration and secret files as documented by implementation. On the **physical** local console run `smartcar-broker operator init`; enter a shared password without echo. Confirm a remote SSH session, direct socket access from a non-console peer and an unauthorized OS user cannot perform CLI actions.
+1. Start the implemented service using `smartcar-broker serve` with deployment configuration and secret files as documented by implementation. Run `smartcar-broker operator init` from an authorized local TTY, graphical terminal, and SSH terminal in separate clean test setups; enter a shared password without echo and confirm each invocation executes on the broker host. Confirm an unauthorized OS user is denied, while authorized non-CLI local software connecting directly to the socket is allowed under the same OS identity rules. Do not treat daemon peer credentials as proof of remote origin, and do not claim protection against a deliberate custom relay by an authorized shell user.
 2. Visit the private UI, authenticate, start Smartcar Connect **in the UI only** and complete the simulator authorization; confirm the UI and `smartcar-broker status` report the same active connection. A CLI connect attempt must fail and direct the operator to the UI. Test invalid/expired/replayed state and denial without a false success.
 3. Use UI or `smartcar-broker vehicles list` and `smartcar-broker vehicles register VEHICLE_ID` to register the simulated vehicle. Configure its webhook subscription as described in [operator contract](contracts/operator.md); verify Smartcar's signed VERIFY challenge succeeds. Deliver representative signed state payloads, including an unknown nested field, and confirm invalid signatures and malformed payloads are rejected.
 4. Create an app token through UI or `smartcar-broker tokens create --label evcc`; copy the secret from its one-time display into a protected client credential store. Fetch `/api/v1/vehicles/{vehicleId}/raw` and `/api/v1/vehicles/{vehicleId}/evcc` over private HTTPS with that bearer token. Check raw JSON preserves all fields, types and values, including unknown fields; projection has documented units, null for unavailable data, per-signal times and age. An unregistered/no-data vehicle returns the contract's explicit result. Repeated reads must not generate Smartcar reads.
 5. Disable notifications long enough to cross the configured freshness threshold; verify original timestamps and stale indicators, and simulate provider failure to verify cached data remains accessible with the last failure. Restart the service and verify connection, registrations, cached notification, freshness settings and app-token validity survive. Confirm UI and CLI operations produce equivalent state for every supported operation except initiating Connect, and that eligible startup refreshes run only once per restart.
-6. Revoke the token via UI or CLI; subsequent reads with it, missing token and invalid token must return 401. Attempt all UI administrative routes without a UI session and using only the app token; they must deny access. Unregister the vehicle and confirm client reads return 404 even if a notification or startup refresh was in flight.
+6. Revoke the token via UI or CLI; subsequent reads with it, missing token and invalid token must return 401. Attempt all UI administrative routes without a UI session and using only the app token; they must deny access. Unregister the vehicle and confirm client reads return 404 even if a notification or startup refresh was in flight. Verify cached data and stored webhook payloads are deleted while deduplication markers remain. Simulate deletion failure after the durable unregistered/pending transition: confirm the vehicle stays unregistered, the failure is reported, and re-registration is blocked. Verify cleanup retries at restart and through `POST /ui/vehicles/cleanup` and `smartcar-broker vehicles cleanup VEHICLE_ID`; confirm each outcome is reported and no retry fetches Smartcar data or re-registers the vehicle. Also verify failure to persist the initial unregistered/pending transition is reported as unregister failure rather than false success.
 7. From outside the configured private network verify API, UI and callback are unreachable; from Smartcar verify public webhook is reachable. Time at least 100 cached reads and accepted deliveries in the target environment: at least 95% of reads <1 second, and 95% of valid accepted deliveries visible in <5 seconds. Independently measure an unassisted simulator onboarding and cached retrieval under 10 minutes.
 
 See [HTTP contract](contracts/openapi.yaml) for response shapes and [data model](data-model.md) for timestamp, ordering, and retention semantics. Never publish actual secrets or vehicle payloads in test logs.
+
+The unregister acceptance above verifies logical cleanup in the active broker store only. Backup expiration/deletion and physical sanitization of SQLite/WAL remnants or storage media are not specified by this feature and are not proven by these tests. Do not claim that older backups or physically recoverable storage have been erased; define a separate backup-retention/restore policy before making such a guarantee.
 
 ## Automated validation results
 
@@ -100,6 +102,7 @@ reads, read p95 was 186.967 microseconds and delivery-to-visible p95 was
 666.154 microseconds.
 
 These in-process results do not establish target-deployment performance or
-replace simulator onboarding, physical-console and deployed network checks.
-Provider credential paths were not fully configured and the session had no
-interactive terminal. Those live checks and measurements remain outstanding.
+replace simulator onboarding, local/graphical/SSH CLI access checks and
+deployed network checks. Provider
+credential paths were not fully configured and the session had no interactive
+terminal. Those live checks and measurements remain outstanding.
