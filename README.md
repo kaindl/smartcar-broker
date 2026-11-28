@@ -12,6 +12,12 @@ and operator UI.
 > environment acceptance are still outstanding. Treat the project as under
 > active validation, not as production-certified software.
 
+> **Configuration migration planned:** The
+> [deployment configuration specification](specs/002-deployment-config/spec.md)
+> describes a future YAML config file and removal of environment-based broker
+> settings. It is not implemented yet; use the environment-variable setup below
+> for the current version.
+
 ## Features
 
 - Accepts and validates Smartcar webhook notifications and stores the original

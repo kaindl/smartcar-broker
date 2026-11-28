@@ -56,6 +56,15 @@ no change is exempt because it is internal or has no user-visible behavior.
 Rationale: the GitHub project landing page must remain a reliable guide to the
 current project and every contribution.
 
+### IX. File-Based Deployment Configuration
+All application configuration not stored in the database MUST be specified in
+the application configuration file. Environment variables MUST NOT supply,
+override, or supplement configuration values. Selecting the configuration
+file by command-line path is permitted. Sensitive credential contents MAY remain
+in separately protected files referenced by paths in the configuration file.
+Rationale: one authoritative deployment configuration makes settings
+discoverable and prevents hidden environment-dependent behavior.
+
 ## Implementation Constraints
 
 - Library selection and dependency additions MUST conform to Principles I and VI.
@@ -64,6 +73,8 @@ current project and every contribution.
   before use.
 - Every project change MUST update the root `README.md` in accordance with
   Principle VIII.
+- Deployment configuration outside the database MUST follow Principle IX;
+  configuration file references do not replace required secret-file protection.
 
 ## Development Workflow
 
@@ -92,4 +103,4 @@ version and last-amended date. Contributors and reviewers MUST assess compliance
 with the constitution during implementation and review; deviations require an
 approved amendment before the nonconforming change is merged.
 
-**Version**: 2.1.0 | **Ratified**: 2026-11-24 | **Last Amended**: 2026-11-28
+**Version**: 2.2.0 | **Ratified**: 2026-11-24 | **Last Amended**: 2026-11-28
