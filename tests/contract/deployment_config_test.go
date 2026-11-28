@@ -79,11 +79,13 @@ func TestDeploymentConfigContract(t *testing.T) {
 		} else if !os.IsNotExist(err) {
 			t.Skipf("cannot safely determine default configuration state: %v", err)
 		}
-		cmd := exec.Command(binary, "status")
-		cmd.Env = append(os.Environ(), "SMARTCAR_BROKER_SOCKET="+socket)
-		out, err := cmd.CombinedOutput()
-		if err == nil || !strings.Contains(string(out), defaultPath) || strings.Contains(string(out), "Connection: active") {
-			t.Fatalf("default configuration selection failed: %v: %s", err, out)
+		for _, mode := range []string{"status", "serve"} {
+			cmd := exec.Command(binary, mode)
+			cmd.Env = append(os.Environ(), "SMARTCAR_BROKER_SOCKET="+socket)
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), defaultPath) || strings.Contains(string(out), "Connection: active") {
+				t.Fatalf("default configuration selection for %s failed: %v: %s", mode, err, out)
+			}
 		}
 	})
 	t.Run("relative config path uses working directory", func(t *testing.T) {

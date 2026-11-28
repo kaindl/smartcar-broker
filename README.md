@@ -16,7 +16,8 @@ and operator UI.
 > than `SMARTCAR_BROKER_*` environment variables. Migration validation remains
 > in progress; isolated daemon tests cover all conflicting legacy environment
 > variables, database state across process restarts, CLI selection and safe
-> failure cases. See the [validation quickstart](specs/002-deployment-config/quickstart.md)
+> failure cases. Listener, database, operator and provider YAML field mappings
+> are also covered. See the [validation quickstart](specs/002-deployment-config/quickstart.md)
 > and [task breakdown](specs/002-deployment-config/tasks.md) for remaining checks.
 
 ## Features

@@ -39,7 +39,7 @@ description: "Implementation tasks for deployment configuration"
 
 ### Tests for User Story 1
 
-- [ ] T006 [P] [US1] Add service contract and isolated integration coverage for default/explicit config paths, environment conflicts, complete listener/database/provider mapping, defaults, invalid service settings and startup-before-serving behavior in `tests/contract/deployment_service_config_test.go` and `tests/integration/deployment_service_config_test.go`.
+- [X] T006 [P] [US1] Add service contract and isolated integration coverage for default/explicit config paths, environment conflicts, complete listener/database/provider mapping, defaults, invalid service settings and startup-before-serving behavior in `tests/contract/deployment_config_test.go`, `internal/config/deployment_service_test.go`, `cmd/smartcar-broker/serve_test.go`, and `tests/integration/deployment_secrets_state_test.go`. Successful startup using the default path remains an isolated-host acceptance check in T026.
 
 ### Implementation for User Story 1
 

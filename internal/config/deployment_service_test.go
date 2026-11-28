@@ -2,9 +2,52 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestDeploymentLoadsServiceFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := `webhook:
+  addresses: ["127.0.0.1", "::1"]
+  port: 8443
+  tls_cert_file: /tls/webhook.crt
+  tls_key_file: /tls/webhook.key
+api:
+  addresses: ["::1"]
+  port: 8444
+  trusted_terminator: true
+database: {path: /data/broker.db}
+operator: {socket_path: /run/example.sock, group_id: 1234}
+provider:
+  application_id_file: /secrets/app
+  client_secret_file: /secrets/client
+  management_token_file: /secrets/management
+  redirect_uri: https://example.test/ui/connect/callback
+`
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deployment, err := LoadDeployment(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := deployment.ValidateService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.Listeners.DefaultWebhookAllInterfaces || len(settings.Listeners.Webhook.Addresses) != 2 ||
+		settings.Listeners.Webhook.Addresses[1] != "::1" || settings.Listeners.Webhook.Port != 8443 ||
+		settings.Listeners.Webhook.TLSCertFile != "/tls/webhook.crt" || settings.Listeners.Webhook.TLSKeyFile != "/tls/webhook.key" ||
+		len(settings.Listeners.API.Addresses) != 1 || settings.Listeners.API.Addresses[0] != "::1" ||
+		settings.Listeners.API.Port != 8444 || !settings.Listeners.API.TrustedTerminator ||
+		settings.Database != "/data/broker.db" || settings.Socket != "/run/example.sock" || settings.GroupID != 1234 ||
+		settings.References[0].String() != "file:/secrets/app" || settings.References[1].String() != "file:/secrets/client" ||
+		settings.References[2].String() != "file:/secrets/management" || settings.RedirectURI.String() != "https://example.test/ui/connect/callback" {
+		t.Fatalf("deployment field mapping failed: %+v", settings)
+	}
+}
 
 func TestDeploymentServiceValidation(t *testing.T) {
 	d := Deployment{
