@@ -24,7 +24,7 @@ description: "Implementation tasks for deployment configuration"
 
 **Purpose**: Add the reviewed parser and reusable structural loader after the tests-first red gate. This phase blocks all story implementation.
 
-- [ ] T004 Add the reviewed `go.yaml.in/yaml/v3` v3.0.6 dependency to `go.mod` and `go.sum` after T001 approves adoption and T003 establishes the red gate; record exact-version license/NOTICE handling and the repository's applicable redistribution mechanism in `specs/002-deployment-config/research.md` without inventing a new notice location if none exists.
+- [X] T004 Add the reviewed `go.yaml.in/yaml/v3` v3.0.6 dependency to `go.mod` and `go.sum` after T001 approves adoption and T003 establishes the red gate; record exact-version license/NOTICE handling and the repository's applicable redistribution mechanism in `specs/002-deployment-config/research.md` without inventing a new notice location if none exists.
 - [ ] T005 Implement the shared bounded, single-document YAML reader, strict key/type checks, duplicate/alias/tag/merge rejection and safe structural errors in `internal/config/deployment.go`; represent all sections without applying service-only semantics (see `data-model.md`: Deployment configuration, `Listener.addresses`, `Listener.port`, `Listener.tls_cert_file`, `Listener.tls_key_file`, `Listener.trusted_terminator`, `Database.path`, `Operator.socket_path`, `Operator.group_id`, `Provider.application_id_file`, `Provider.client_secret_file`, `Provider.management_token_file`, `Provider.redirect_uri`).
 
 **Checkpoint**: Reviewed dependency decision, compiling red contract suite, and shared loader are ready. Do not bypass T003's red gate.

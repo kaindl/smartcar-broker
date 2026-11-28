@@ -34,6 +34,16 @@ Each abbreviated name above includes the full `SMARTCAR_BROKER_` prefix. See the
 - **Repository distribution/notice mechanism**: The repository tracks no vendored dependency source, third-party notice file, release packaging workflow, or binary distribution artifact; `README.md` documents building locally from the Go module manifest and the root `LICENSE.md` covers this project. Thus there is no existing bundled-notice path to extend and no new notice location is invented by this review. For any future project-produced redistribution of the dependency or built binary, its full exact-version upstream `LICENSE` must accompany that distribution; T004 must document this limitation and the handling without claiming an in-repository notice bundle exists.
 - **Decision**: **Approve v3.0.6 for adoption**, conditional on the contract red gate (T003), recording the exact-version license handling in T004, and a clean applicable advisory result in T025. The review found no unresolved applicable vulnerability or license incompatibility; stop adoption if T025 changes that finding.
 
+### Adoption and redistribution (T004)
+
+The downloaded `go.yaml.in/yaml/v3` v3.0.6 module contains both `LICENSE`
+(covering its MIT and Apache-2.0 portions) and `NOTICE` (Canonical's copyright
+and Apache-2.0 notice). The repository distributes neither vendored sources nor
+prebuilt binaries and has no existing third-party notice bundle. Any future
+distribution incorporating the module must include the exact-version
+`LICENSE` and applicable `NOTICE` alongside the distribution. A whole-module
+vulnerability check remains required under T025.
+
 ### CLI selection
 
 - **Decision**: Accept `--config PATH` or `--config=PATH` exactly once as a global option before `serve` or a socket-using command; default to `/etc/smartcar-broker/config.yaml`. Reject missing/empty values, repetitions and misplaced options without connecting or starting. `connect` remains a UI-only diagnostic and needs no config; invalid commands do not connect. Contract spells out precedence.

@@ -26,7 +26,8 @@ and operator UI.
 > **Implementation status:** Work is in progress. T001's exact-version
 > `go.yaml.in/yaml/v3` v3.0.6 review approved conditional adoption; the
 > initial black-box contract tests demonstrated the expected failure against
-> the environment-based implementation.
+> the environment-based implementation. The reviewed YAML parser dependency
+> has been added; runtime configuration has not yet changed.
 
 ## Features
 
