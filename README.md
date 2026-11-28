@@ -194,6 +194,8 @@ tokens do not grant access to the operator UI.
 Run these commands as the broker user or a member of its designated operator
 group. They read the default configuration file; prefix each command with
 `--config /path/to/config.yaml` to select another file and its socket.
+The option must appear once at most, before the command; `--config=PATH` is
+also accepted.
 The CLI validates the entire YAML structure but only the socket's semantics;
 it does not open provider credential files, TLS files or the database.
 Socket authorization still uses the connecting process's kernel-provided user

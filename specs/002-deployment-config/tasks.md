@@ -59,7 +59,7 @@ description: "Implementation tasks for deployment configuration"
 
 ### Tests for User Story 2
 
-- [ ] T010 [P] [US2] Add black-box CLI tests for both `--config` forms, default/custom socket, option placement/errors, conflicting legacy socket environment, service-only omissions, inaccessible provider paths and no connection on invalid input in `tests/contract/deployment_cli_config_test.go`.
+- [X] T010 [P] [US2] Add CLI tests for both `--config` forms, default/custom socket, option placement/errors, conflicting legacy socket environment, service-only omissions, inaccessible provider paths and no connection on invalid input in `tests/contract/deployment_config_test.go`, `tests/contract/deployment_config_errors_test.go`, and `internal/config/deployment_service_test.go`. Default socket selection is unit-tested; successful default-path operation remains an isolated-host check in T026.
 
 ### Implementation for User Story 2
 
