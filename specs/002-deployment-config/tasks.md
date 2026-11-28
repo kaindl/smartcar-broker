@@ -64,7 +64,7 @@ description: "Implementation tasks for deployment configuration"
 ### Implementation for User Story 2
 
 - [X] T011 [US2] Parse the global config option exactly once before supported commands, enforce the specified grammar/default path, and retain the UI-only `connect` diagnostic behavior in `cmd/smartcar-broker/main.go` (see `data-model.md`: `Deployment configuration`).
-- [ ] T012 [US2] Implement CLI-specific structural-load and socket-only validation, resolving the configured or default socket without validating listeners/database/provider semantics or opening/statting credential files, in `internal/config/deployment_cli.go` and `cmd/smartcar-broker/cli.go` (see `data-model.md`: `Operator.socket_path`).
+- [X] T012 [US2] Implement CLI-specific structural-load and socket-only validation, resolving the configured or default socket without validating listeners/database/provider semantics or opening/statting credential files, in `internal/config/deployment_cli.go` and `cmd/smartcar-broker/cli.go` (see `data-model.md`: `Operator.socket_path`).
 - [ ] T013 [US2] Migrate environment-dependent CLI callers and tests to selected config fixtures and verify local authorization behavior remains unchanged in `cmd/smartcar-broker/operator_init.go`, `tests/contract/cli_contract_test.go`, and `tests/integration/cli_operator_test.go`.
 
 **Checkpoint**: Socket-using CLI commands independently use the selected socket, reject invalid inputs before connecting, and do not require provider credential access.
