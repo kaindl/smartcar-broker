@@ -16,7 +16,13 @@ and operator UI.
 > [deployment configuration specification](specs/002-deployment-config/spec.md)
 > describes a future YAML config file and removal of environment-based broker
 > settings. It is not implemented yet; use the environment-variable setup below
-> for the current version.
+> for the current version. Administrators will be responsible for protecting
+> the YAML file; the planned application does not enforce its ownership or
+> permissions. Separate provider credential-file checks remain required.
+> The proposed implementation and validation approach is documented in the
+> [deployment configuration plan](specs/002-deployment-config/plan.md). The
+> [implementation task breakdown](specs/002-deployment-config/tasks.md) is a
+> planning artifact only; it does not mean the migration is implemented.
 
 ## Features
 

@@ -8,6 +8,12 @@
 
 **Input**: Migrate all non-database deployment configuration from environment variables to a YAML configuration file; retain database-managed configuration. Use `--config PATH`, defaulting to `/etc/smartcar-broker/config.yaml`. Keep provider credential contents in protected separate files referenced by paths in the configuration. Do not support environment overrides.
 
+## Clarifications
+
+### Session 2026-11-28
+
+- Q: What ownership and permission rule applies to the deployment configuration file? → A: The application performs no ownership or permission checks on the configuration file; deployment administrators are responsible for protecting it. Existing checks on separate provider credential files remain unchanged.
+
 ## User Scenarios & Testing _(mandatory)_
 
 ### User Story 1 - Configure a deployment from one file (Priority: P1)
@@ -66,6 +72,7 @@ An operator receives clear, safe errors when a selected configuration file canno
 1. **Given** a selected configuration file is missing, unreadable, or malformed, **When** a service or local operator command is invoked, **Then** it fails with an actionable error identifying the configuration problem and does not fall back to another file or environment variables.
 2. **Given** a service configuration omits a required setting or contains an invalid or unknown setting, **When** the service starts, **Then** startup fails and identifies the problematic setting without exposing credential contents.
 3. **Given** a valid configuration has an omitted optional setting, **When** the relevant command runs, **Then** the existing documented default is used.
+4. **Given** an otherwise valid configuration file readable by the invoking process, **When** its owner or permissions differ from recommended administrative protections, **Then** the application does not reject it based on ownership or permissions.
 
 ### Edge Cases
 
@@ -95,6 +102,7 @@ An operator receives clear, safe errors when a selected configuration file canno
 - **FR-012**: The service MUST reject duplicate or unknown fields and missing, invalid, contradictory or incorrectly typed deployment settings before serving traffic, with an actionable error identifying the problem. A local operator command MUST reject malformed files, duplicate or unknown fields and invalid socket settings before connecting, but MUST NOT require access to provider credential contents.
 - **FR-013**: Socket-using operator commands MUST use the socket specified in their selected file, or the existing socket default when omitted, and MUST retain existing local authorization behavior.
 - **FR-014**: Configuration changes MUST apply on the next service or command invocation; live reload and automatic conversion of existing environment-based deployments are out of scope.
+- **FR-015**: The application MUST NOT enforce ownership or permission checks on the deployment configuration file; deployment administrators are responsible for protecting it from unauthorized modification. Operating-system access controls still apply, and the separate provider credential-file checks in FR-008 remain mandatory.
 
 ### Key Entities _(include if feature involves data)_
 
@@ -118,5 +126,6 @@ An operator receives clear, safe errors when a selected configuration file canno
 - The database remains available and compatible; migration of database contents, database-managed settings and operator workflows is outside this feature.
 - Existing deployment security, listener defaults and provider credential-file validation remain unchanged except for where their configuration is supplied.
 - Service and socket-using operator commands can access the selected deployment file; operator commands do not need access to provider credential files.
+- Deployment administrators protect the configuration file and its location against unauthorized modification.
 - The file describes settings, not credential contents. TLS certificate and key paths continue to refer to their existing files.
 - This specification does not prescribe YAML field names or the position of `--config` among command arguments; planning will define a consistent command contract.
