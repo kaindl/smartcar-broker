@@ -14,7 +14,11 @@ Before implementation, author compiling black-box tests of the new CLI/config co
 go test ./tests/contract -run TestDeploymentConfigContract -count=1 -v
 ```
 
-Record a nonzero result and verify the failures are specifically due to the unimplemented `--config`/YAML behavior or environment isolation, not compilation or fixture setup. If tests cannot demonstrate that intended failure, stop. Do not add application implementation first. No such tests are created or run in this planning phase.
+The red gate was run before implementation with the command above. The tests
+compiled and failed because both `--config` forms returned `invalid or
+unsupported operator command`, and a missing selected file did not produce the
+required file diagnostic. The nonzero result was expected; no implementation
+or dependency change preceded it.
 
 ## Automated validation after implementation
 

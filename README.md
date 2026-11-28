@@ -25,8 +25,8 @@ and operator UI.
 > planning artifact only; it does not mean the migration is implemented.
 > **Implementation status:** Work is in progress. T001's exact-version
 > `go.yaml.in/yaml/v3` v3.0.6 review approved conditional adoption; the
-> initial black-box contract tests are present; the expected-failure gate is
-> still pending.
+> initial black-box contract tests demonstrated the expected failure against
+> the environment-based implementation.
 
 ## Features
 

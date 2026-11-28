@@ -16,7 +16,7 @@ description: "Implementation tasks for deployment configuration"
 
 - [X] T001 [P] Review the proposed `go.yaml.in/yaml/v3` version against current Go vulnerability and upstream advisories, maintenance status, license and redistribution notices; record the exact-version adoption decision and evidence in `specs/002-deployment-config/research.md` and stop adoption if any applicable issue remains unresolved.
 - [X] T002 [P] Add compiling black-box tests for the specified CLI/config contract—including selection grammar, defaults, environment isolation, strict YAML, mode-specific validation, secrets and safe failures—in `tests/contract/deployment_config_test.go`; ensure fixtures and assertions compile against the unchanged executable.
-- [ ] T003 Run `go test ./tests/contract -run TestDeploymentConfigContract -count=1 -v` against the unchanged implementation and record the command and intended `--config`/YAML or environment-isolation failures in `specs/002-deployment-config/quickstart.md`; do not begin implementation unless tests compile and the failures are behavioral rather than setup or compilation failures.
+- [X] T003 Run `go test ./tests/contract -run TestDeploymentConfigContract -count=1 -v` against the unchanged implementation and record the command and intended `--config`/YAML or environment-isolation failures in `specs/002-deployment-config/quickstart.md`; do not begin implementation unless tests compile and the failures are behavioral rather than setup or compilation failures.
 
 ---
 
