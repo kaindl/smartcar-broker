@@ -149,7 +149,8 @@ protect the file and its directory; the application does not enforce its owner
 or permissions. Read access is still enforced by the operating system. Keep
 credentials in the separate protected files.
 Configuration failures identify the selected file and an error category without
-printing file contents or credential values.
+printing file contents or credential values; invalid structure is rejected
+before the service opens the database or the CLI connects to its socket.
 
 To migrate, copy the existing environment settings into their corresponding
 YAML fields above (the [migration mapping](specs/002-deployment-config/research.md#repository-evidence-and-deployment-inventory)

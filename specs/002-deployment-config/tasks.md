@@ -99,7 +99,7 @@ description: "Implementation tasks for deployment configuration"
 
 ### Tests for User Story 4
 
-- [ ] T018 [P] [US4] Add negative contract cases for all structural and diagnostic rules, service-versus-CLI semantic differences, readable config owner/mode independence, and no fallback/no side effect in `tests/contract/deployment_config_errors_test.go`.
+- [X] T018 [P] [US4] Add negative contract cases for all structural and diagnostic rules, service-versus-CLI semantic differences, readable config owner/mode independence, and no fallback/no side effect in `tests/contract/deployment_config_errors_test.go`.
 
 ### Implementation for User Story 4
 
