@@ -1,6 +1,6 @@
-# Planned CLI and Deployment Configuration Contract
+# CLI and Deployment Configuration Contract
 
-This is a **future interface**, not a description of the current executable. See [quickstart](../quickstart.md) for validation and [data model](../data-model.md) for lifecycle.
+See [quickstart](../quickstart.md) for validation status and [data model](../data-model.md) for lifecycle.
 
 ## Command grammar
 

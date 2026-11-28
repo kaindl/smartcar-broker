@@ -1,10 +1,12 @@
-# Validation Quickstart: Planned Deployment Configuration
+# Validation Quickstart: Deployment Configuration
 
-This guide describes **future implementation validation**, not current behavior. Until implementation lands, use the root README's environment-based setup. Do not run these scenarios against a production installation or place real credentials in fixtures.
+This guide validates the YAML configuration described in the root README.
+Do not run these scenarios against a production installation or place real
+credentials in fixtures.
 
 ## Prerequisites
 
-Linux, Go 1.26 or newer, repository checkout, an isolated temporary test directory, and permission to bind test ports. For a manual end-to-end run, prepare a protected socket parent, writable persistent SQLite directory, test TLS material or an isolated trusted terminator, and three separate broker-owned regular credential files with no group/other access containing single-line dummy values. Administer the config and its directory against unauthorized modification; the application must not enforce their owner/mode. Adapt the example in [the contract](contracts/deployment-config.md) to actual test paths, ports, addresses, group and callback.
+Linux, Go 1.26.11 or newer with current security fixes, repository checkout, an isolated temporary test directory, and permission to bind test ports. For a manual end-to-end run, prepare a protected socket parent, writable persistent SQLite directory, test TLS material or an isolated trusted terminator, and three separate broker-owned regular credential files with no group/other access containing single-line dummy values. Administer the config and its directory against unauthorized modification; the application must not enforce their owner/mode. Adapt the example in [the contract](contracts/deployment-config.md) to actual test paths, ports, addresses, group and callback.
 
 ## Mandatory tests-first gate
 
@@ -18,7 +20,8 @@ The red gate was run before implementation with the command above. The tests
 compiled and failed because both `--config` forms returned `invalid or
 unsupported operator command`, and a missing selected file did not produce the
 required file diagnostic. The nonzero result was expected; no implementation
-or dependency change preceded it.
+or dependency change preceded it. The suite was expanded after implementation;
+the original red gate did not cover the full contract inventory.
 
 ## Automated validation after implementation
 
@@ -28,10 +31,13 @@ go test ./tests/contract/... ./tests/integration/...
 go test ./...
 go test -race ./...
 go build -o ./bin/smartcar-broker ./cmd/smartcar-broker
-govulncheck ./...
+GOTOOLCHAIN=go1.26.11 go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 ```
 
-The first command must now pass; all other applicable suites must pass, and the dependency advisory review must have no unresolved applicable vulnerability. Install `govulncheck` separately if absent. Contract and integration coverage must include the complete inventory in [research.md](research.md), including each conflicting legacy variable and absent optional value.
+The first command must now pass; all other applicable suites must pass, and the
+dependency advisory review must have no unresolved applicable vulnerability.
+Use a newer patched Go version when available. The toolchain-specific scan
+results are recorded in [research.md](research.md).
 
 ## Isolated end-to-end scenarios
 
@@ -42,3 +48,9 @@ The first command must now pass; all other applicable suites must pass, and the 
 5. Run a representative first-attempt operator migration exercise using only final implemented guidance; collect attempts and success rate to assess SC-005 (at least 90%). Live provider onboarding and network isolation require their own environment.
 
 For detailed service-versus-CLI validation and secret rules, see the [contract](contracts/deployment-config.md) and [model](data-model.md).
+
+The automated tests use temporary paths and dummy secrets, including an
+authorized custom socket and a restart preserving database settings and state.
+They do not prove successful default-path startup in an isolated host, a
+first-attempt operator migration exercise, live provider onboarding, or
+deployment-network isolation. Those scenarios require separate evidence.
