@@ -43,6 +43,14 @@ dependency advisory review must have no unresolved applicable vulnerability.
 Use a newer patched Go version when available. The toolchain-specific scan
 results are recorded in [research.md](research.md).
 
+### Results (2026-11-28)
+
+With `GOTOOLCHAIN=go1.26.11`, the contract/integration suites, `go test ./...`,
+`go test -race ./...`, and the documented build passed. The vulnerability
+check reported no vulnerabilities with that toolchain. The built binary was
+verified to use Go 1.26.11. An earlier Go 1.26.8 scan reported reachable
+standard-library vulnerabilities; do not use that toolchain for deployment.
+
 ## Isolated end-to-end scenarios
 
 1. Prepare an administrator-protected test config based on the [example](contracts/deployment-config.md), with real local test paths. Start `./bin/smartcar-broker --config /absolute/test/config.yaml serve`; then, as an authorized operator, run `./bin/smartcar-broker --config /absolute/test/config.yaml status`. Expect the intended custom socket and successful status. Set conflicting legacy `SMARTCAR_BROKER_*` variables in both processes: they must not affect settings or fill omitted values. Also validate the default config path in an isolated host/container, without modifying a real `/etc`.
@@ -57,4 +65,7 @@ The automated tests use temporary paths and dummy secrets, including an
 authorized custom socket and a restart preserving database settings and state.
 They do not prove successful default-path startup in an isolated host, a
 first-attempt operator migration exercise, live provider onboarding, or
-deployment-network isolation. Those scenarios require separate evidence.
+deployment-network isolation. Those scenarios require separate evidence. The
+default-path tests verify selection and safe failure when the host default file
+is absent, without writing `/etc`; default-socket selection is also covered by
+unit tests. Successful operation using those defaults remains open in T026.

@@ -18,7 +18,8 @@ and operator UI.
 > variables, database state across process restarts, CLI selection and safe
 > failure cases. The expanded contract suite also rejects the pre-migration
 > executable. Listener, database, operator and provider YAML field mappings
-> are covered. See the [validation quickstart](specs/002-deployment-config/quickstart.md)
+> are covered. The Go tests, race tests, build and vulnerability scan pass with
+> Go 1.26.11. See the [validation quickstart](specs/002-deployment-config/quickstart.md)
 > and [task breakdown](specs/002-deployment-config/tasks.md) for remaining checks.
 
 ## Features
