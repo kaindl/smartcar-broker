@@ -33,11 +33,13 @@ type cliResponse struct {
 		LastFailure               string `json:"lastFailure"`
 	} `json:"status"`
 	Vehicles []struct {
-		ID         string `json:"id"`
-		Make       string `json:"make"`
-		Model      string `json:"model"`
-		Year       int    `json:"year"`
-		Registered bool   `json:"registered"`
+		ID             string `json:"id"`
+		Make           string `json:"make"`
+		Model          string `json:"model"`
+		Year           int    `json:"year"`
+		Registered     bool   `json:"registered"`
+		CleanupState   string `json:"cleanupState"`
+		CleanupFailure string `json:"cleanupFailure"`
 	} `json:"vehicles"`
 	Tokens []struct {
 		ID        string     `json:"id"`
@@ -80,6 +82,9 @@ func parseCLIRequest(args []string) (cliRequest, error) {
 		request.Operation = "vehicles.list"
 	case len(args) == 3 && args[0] == "vehicles" && (args[1] == "register" || args[1] == "unregister") && args[2] != "":
 		request.Operation = "vehicles." + args[1]
+		request.VehicleID = args[2]
+	case len(args) == 3 && args[0] == "vehicles" && args[1] == "cleanup" && args[2] != "":
+		request.Operation = "vehicles.cleanup"
 		request.VehicleID = args[2]
 	case len(args) == 2 && args[0] == "tokens" && args[1] == "list":
 		request.Operation = "tokens.list"
@@ -149,8 +154,16 @@ func printCLIResponse(output io.Writer, request cliRequest, response cliResponse
 		if vehicle.Registered {
 			state = "registered"
 		}
+		if vehicle.CleanupState != "" && vehicle.CleanupState != "none" {
+			state = "cleanup-" + vehicle.CleanupState
+		}
 		if _, err := fmt.Fprintf(output, "%s %s %s %d %s\n", vehicle.ID, vehicle.Make, vehicle.Model, vehicle.Year, state); err != nil {
 			return err
+		}
+		if vehicle.CleanupFailure != "" {
+			if _, err := fmt.Fprintf(output, "%s cleanup failure: %s\n", vehicle.ID, vehicle.CleanupFailure); err != nil {
+				return err
+			}
 		}
 	}
 	for _, token := range response.Tokens {

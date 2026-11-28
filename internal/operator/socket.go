@@ -58,12 +58,15 @@ type operatorSocketStatus struct {
 }
 
 type operatorSocketVehicle struct {
-	ID             string `json:"id"`
-	Make           string `json:"make,omitempty"`
-	Model          string `json:"model,omitempty"`
-	Year           int    `json:"year,omitempty"`
-	PowertrainType string `json:"powertrainType,omitempty"`
-	Registered     bool   `json:"registered"`
+	ID             string     `json:"id"`
+	Make           string     `json:"make,omitempty"`
+	Model          string     `json:"model,omitempty"`
+	Year           int        `json:"year,omitempty"`
+	PowertrainType string     `json:"powertrainType,omitempty"`
+	Registered     bool       `json:"registered"`
+	CleanupState   string     `json:"cleanupState,omitempty"`
+	CleanupFailure string     `json:"cleanupFailure,omitempty"`
+	CleanupAttempt *time.Time `json:"cleanupAttemptedAt,omitempty"`
 }
 
 type operatorSocketToken struct {
@@ -280,7 +283,7 @@ func validOperatorSocketRequest(request operatorSocketRequest) bool {
 	case "status", "vehicles.list", "tokens.list", "connect":
 		return request.VehicleID == "" && request.TokenID == "" && request.Label == "" &&
 			request.FreshnessThresholdSeconds == 0 && !hasCredentials
-	case "vehicles.register", "vehicles.unregister":
+	case "vehicles.register", "vehicles.unregister", "vehicles.cleanup":
 		return request.VehicleID != "" && request.TokenID == "" && request.Label == "" &&
 			request.FreshnessThresholdSeconds == 0 && !hasCredentials
 	case "tokens.create":
@@ -319,6 +322,9 @@ func (s *BootstrapSocket) dispatchOperatorRequest(ctx context.Context, request o
 
 	case "vehicles.unregister":
 		return s.unregisterOperatorVehicle(ctx, request.VehicleID)
+
+	case "vehicles.cleanup":
+		return s.cleanupOperatorVehicle(ctx, request.VehicleID)
 
 	case "tokens.list":
 		tokens, err := broker.ListAppTokens(ctx, s.db)
@@ -448,6 +454,14 @@ func (s *BootstrapSocket) listOperatorVehicles(ctx context.Context) bootstrapRes
 	for _, vehicle := range registered {
 		registeredIDs[vehicle.ProviderVehicleID.String()] = struct{}{}
 	}
+	cleanupVehicles, err := broker.ListVehiclesRequiringCleanup(ctx, s.db)
+	if err != nil {
+		return operatorSocketFailure("storage_unavailable")
+	}
+	cleanupByID := make(map[string]broker.ManagedVehicle, len(cleanupVehicles))
+	for _, vehicle := range cleanupVehicles {
+		cleanupByID[vehicle.ProviderVehicleID.String()] = vehicle
+	}
 	result := make([]operatorSocketVehicle, 0, len(vehicles))
 	seen := make(map[string]struct{}, len(vehicles))
 	for _, vehicle := range vehicles {
@@ -462,10 +476,27 @@ func (s *BootstrapSocket) listOperatorVehicles(ctx context.Context) bootstrapRes
 		}
 		seen[id] = struct{}{}
 		_, isRegistered := registeredIDs[id]
-		result = append(result, operatorSocketVehicle{
+		row := operatorSocketVehicle{
 			ID: id, Make: vehicle.Make, Model: vehicle.Model, Year: vehicle.Year,
 			PowertrainType: vehicle.PowertrainType, Registered: isRegistered,
-		})
+		}
+		if cleanup, ok := cleanupByID[id]; ok {
+			row.CleanupState = string(cleanup.CleanupState)
+			row.CleanupFailure = string(cleanup.CleanupFailure)
+			row.CleanupAttempt = cleanup.CleanupAttemptedAt
+			delete(cleanupByID, id)
+		}
+		result = append(result, row)
+	}
+	for _, cleanup := range cleanupVehicles {
+		if _, present := cleanupByID[cleanup.ProviderVehicleID.String()]; present {
+			result = append(result, operatorSocketVehicle{
+				ID: cleanup.ProviderVehicleID.String(), Registered: false,
+				CleanupState:   string(cleanup.CleanupState),
+				CleanupFailure: string(cleanup.CleanupFailure),
+				CleanupAttempt: cleanup.CleanupAttemptedAt,
+			})
+		}
 	}
 	s.clearOperatorFailure(ctx, "vehicle_discovery")
 	return bootstrapResponse{OK: true, Vehicles: result}
@@ -519,17 +550,70 @@ func (s *BootstrapSocket) unregisterOperatorVehicle(ctx context.Context, rawID s
 	if err != nil {
 		return operatorSocketFailure("invalid_request")
 	}
-	if _, err := broker.UnregisterVehicle(ctx, s.db, vehicleID); err != nil {
+	vehicle, err := broker.UnregisterVehicle(ctx, s.db, vehicleID)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return operatorSocketFailure("not_found")
 		}
 		s.recordOperatorFailure(ctx, "vehicle_management", broker.FailureStorageUnavailable)
-		return operatorSocketFailure("storage_unavailable")
+		if vehicle.ProviderVehicleID.IsZero() {
+			return operatorSocketFailure("storage_unavailable")
+		}
+		return bootstrapResponse{
+			Error: "storage_unavailable",
+			Vehicles: []operatorSocketVehicle{{
+				ID: vehicleID.String(), Registered: false,
+				CleanupState:   string(vehicle.CleanupState),
+				CleanupFailure: string(vehicle.CleanupFailure),
+				CleanupAttempt: vehicle.CleanupAttemptedAt,
+			}},
+		}
 	}
 	s.clearOperatorFailure(ctx, "vehicle_management")
 	return bootstrapResponse{
 		OK: true, Message: "vehicle unregistered",
-		Vehicles: []operatorSocketVehicle{{ID: vehicleID.String(), Registered: false}},
+		Vehicles: []operatorSocketVehicle{{
+			ID: vehicleID.String(), Registered: false,
+			CleanupState:   string(vehicle.CleanupState),
+			CleanupFailure: string(vehicle.CleanupFailure),
+			CleanupAttempt: vehicle.CleanupAttemptedAt,
+		}},
+	}
+}
+
+func (s *BootstrapSocket) cleanupOperatorVehicle(ctx context.Context, rawID string) bootstrapResponse {
+	vehicleID, err := broker.ParseVehicleID(rawID)
+	if err != nil {
+		return operatorSocketFailure("invalid_request")
+	}
+	vehicle, err := broker.RetryVehicleCleanup(ctx, s.db, vehicleID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return operatorSocketFailure("not_found")
+		}
+		s.recordOperatorFailure(ctx, "vehicle_cleanup", broker.FailureStorageUnavailable)
+		if vehicle.ProviderVehicleID.IsZero() {
+			return operatorSocketFailure("storage_unavailable")
+		}
+		return bootstrapResponse{
+			Error: "storage_unavailable",
+			Vehicles: []operatorSocketVehicle{{
+				ID: vehicleID.String(), Registered: false,
+				CleanupState:   string(vehicle.CleanupState),
+				CleanupFailure: string(vehicle.CleanupFailure),
+				CleanupAttempt: vehicle.CleanupAttemptedAt,
+			}},
+		}
+	}
+	s.clearOperatorFailure(ctx, "vehicle_cleanup")
+	return bootstrapResponse{
+		OK: true, Message: "vehicle cleanup completed",
+		Vehicles: []operatorSocketVehicle{{
+			ID: vehicleID.String(), Registered: false,
+			CleanupState:   string(vehicle.CleanupState),
+			CleanupFailure: string(vehicle.CleanupFailure),
+			CleanupAttempt: vehicle.CleanupAttemptedAt,
+		}},
 	}
 }
 

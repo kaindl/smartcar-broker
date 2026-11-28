@@ -17,11 +17,13 @@
       <li>
         {{.Make}} {{.Model}} ({{.ID}})
         {{if .Registered}}<span>Managed</span>{{else}}
+        {{if .CleanupBlocked}}<span>Cleanup required before registration</span>{{else}}
         <form action="/ui/vehicles/register" method="post">
           <input type="hidden" name="csrf" value="{{$.CSRFToken}}">
           <input type="hidden" name="vehicleId" value="{{.ID}}">
           <button type="submit">Register</button>
         </form>
+        {{end}}
         {{end}}
       </li>
       {{end}}
@@ -50,6 +52,27 @@
   </ul>
   {{else}}
   <p>No vehicles are currently managed.</p>
+  {{end}}
+</section>
+<section aria-labelledby="vehicle-cleanup-heading">
+  <h2 id="vehicle-cleanup-heading">Vehicle cleanup</h2>
+  {{if .CleanupVehicles}}
+  <ul>
+    {{range .CleanupVehicles}}
+    <li>
+      {{.ID}} — {{.CleanupState}}
+      {{if .CleanupFailure}} ({{.CleanupFailure}}){{end}}
+      {{if .CleanupAttempt}}; last attempt {{.CleanupAttempt}}{{end}}
+      <form action="/ui/vehicles/cleanup" method="post">
+        <input type="hidden" name="csrf" value="{{$.CSRFToken}}">
+        <input type="hidden" name="vehicleId" value="{{.ID}}">
+        <button type="submit">Retry cleanup</button>
+      </form>
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p>No pending vehicle cleanup.</p>
   {{end}}
 </section>
 {{end}}

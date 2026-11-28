@@ -579,6 +579,16 @@ func TestCleanupRetryThroughUIReportsFailureAndSuccessWithoutPolling(t *testing.
 	if registered != 0 || state != "failed" {
 		t.Fatalf("failed cleanup state = registered %d, cleanup %q; want 0/failed", registered, state)
 	}
+	dashboard := httptest.NewRequest(http.MethodGet, "/ui", nil)
+	dashboard.AddCookie(&http.Cookie{Name: "broker_session", Value: login.SessionID})
+	dashboardResponse := httptest.NewRecorder()
+	ui.ServeHTTP(dashboardResponse, dashboard)
+	for _, expected := range []string{"failed", "storage_unavailable", "Retry cleanup"} {
+		if !strings.Contains(dashboardResponse.Body.String(), expected) {
+			t.Errorf("cleanup dashboard omitted %q: %s", expected, dashboardResponse.Body.String())
+		}
+	}
+	provider.listCalls = 0
 
 	if _, err := db.ExecContext(ctx, `DROP TRIGGER reject_cleanup_projection`); err != nil {
 		t.Fatal(err)

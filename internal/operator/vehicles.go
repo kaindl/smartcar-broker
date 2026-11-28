@@ -22,6 +22,10 @@ type vehiclePageRow struct {
 	Year           int
 	PowertrainType string
 	Registered     bool
+	CleanupBlocked bool
+	CleanupState   string
+	CleanupFailure string
+	CleanupAttempt string
 }
 
 func (u *uiRoutes) registerVehicle(w http.ResponseWriter, r *http.Request) {
@@ -90,13 +94,43 @@ func (u *uiRoutes) unregisterVehicle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid vehicle ID", http.StatusBadRequest)
 		return
 	}
-	if _, err := broker.UnregisterVehicle(r.Context(), u.db, vehicleID); err != nil {
+	if vehicle, err := broker.UnregisterVehicle(r.Context(), u.db, vehicleID); err != nil {
 		u.recordVehicleFailure(r.Context(), "vehicle_management", broker.FailureStorageUnavailable)
-		http.Redirect(w, r, "/ui?vehicle=error", http.StatusSeeOther)
+		if vehicle.CleanupState == broker.VehicleCleanupFailed || vehicle.CleanupState == broker.VehicleCleanupPending {
+			http.Redirect(w, r, "/ui?vehicle=cleanup-failed", http.StatusSeeOther)
+		} else {
+			http.Redirect(w, r, "/ui?vehicle=error", http.StatusSeeOther)
+		}
 		return
 	}
 	u.clearVehicleFailure(r.Context(), "vehicle_management")
 	http.Redirect(w, r, "/ui?vehicle=unregistered", http.StatusSeeOther)
+}
+
+func (u *uiRoutes) retryVehicleCleanup(w http.ResponseWriter, r *http.Request) {
+	if _, ok := u.authenticate(w, r); !ok {
+		return
+	}
+	if err := parseOperatorForm(w, r); err != nil {
+		http.Error(w, "invalid form", http.StatusBadRequest)
+		return
+	}
+	if !u.validFormCSRF(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	vehicleID, err := parseVehicleFormID(r)
+	if err != nil {
+		http.Error(w, "invalid vehicle ID", http.StatusBadRequest)
+		return
+	}
+	if _, err := broker.RetryVehicleCleanup(r.Context(), u.db, vehicleID); err != nil {
+		u.recordVehicleFailure(r.Context(), "vehicle_cleanup", broker.FailureStorageUnavailable)
+		http.Redirect(w, r, "/ui?vehicle=cleanup-failed", http.StatusSeeOther)
+		return
+	}
+	u.clearVehicleFailure(r.Context(), "vehicle_cleanup")
+	http.Redirect(w, r, "/ui?vehicle=cleanup-complete", http.StatusSeeOther)
 }
 
 func (u *uiRoutes) validFormCSRF(r *http.Request) bool {
@@ -175,9 +209,10 @@ func validDiscoveredVehicle(vehicle smartcar.Vehicle) bool {
 		(vehicle.Mode == "live" || vehicle.Mode == "simulated")
 }
 
-func markRegisteredVehicles(rows []vehiclePageRow, registered map[string]struct{}) []vehiclePageRow {
+func markRegisteredVehicles(rows []vehiclePageRow, registered, cleanupBlocked map[string]struct{}) []vehiclePageRow {
 	for index := range rows {
 		_, rows[index].Registered = registered[rows[index].ID]
+		_, rows[index].CleanupBlocked = cleanupBlocked[rows[index].ID]
 	}
 	return rows
 }
@@ -196,6 +231,10 @@ func safeVehicleOperationMessage(code string) string {
 		return "Vehicle registered."
 	case "unregistered":
 		return "Vehicle unregistered."
+	case "cleanup-complete":
+		return "Vehicle cleanup completed; it remains unregistered."
+	case "cleanup-failed":
+		return "Vehicle cleanup failed. It remains unregistered; retry is available."
 	case "error":
 		return "Vehicle operation failed. The latest failure is shown below."
 	default:

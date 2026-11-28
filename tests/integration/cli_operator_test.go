@@ -171,6 +171,14 @@ func TestSocketCleanupRetryReportsFailedAndSuccessfulOutcomes(t *testing.T) {
 	if succeeded["ok"] != true || succeeded["message"] != "vehicle cleanup completed" {
 		t.Fatalf("socket did not report successful cleanup: %#v", succeeded)
 	}
+	vehicles, ok := succeeded["vehicles"].([]any)
+	if !ok || len(vehicles) != 1 {
+		t.Fatalf("socket cleanup response omitted vehicle status: %#v", succeeded["vehicles"])
+	}
+	cleaned, ok := vehicles[0].(map[string]any)
+	if !ok || cleaned["registered"] != false || cleaned["cleanupState"] != "none" {
+		t.Fatalf("socket cleanup response is not a cleared, unregistered state: %#v", vehicles[0])
+	}
 	var registered int
 	var state string
 	if err := db.QueryRowContext(ctx, `

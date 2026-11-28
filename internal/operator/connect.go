@@ -51,6 +51,7 @@ type connectPage struct {
 	LastFailure               string
 	ProviderVehicles          []vehiclePageRow
 	ManagedVehicles           []vehiclePageRow
+	CleanupVehicles           []vehiclePageRow
 	VehicleDiscoveryAvailable bool
 	VehicleFailure            string
 	ManagementFailure         string
@@ -87,6 +88,7 @@ func NewUIRoutes(config UIConfig) http.Handler {
 	mux.HandleFunc("GET /ui/connect/callback", routes.connectCallback)
 	mux.HandleFunc("POST /ui/vehicles/register", routes.registerVehicle)
 	mux.HandleFunc("POST /ui/vehicles/unregister", routes.unregisterVehicle)
+	mux.HandleFunc("POST /ui/vehicles/cleanup", routes.retryVehicleCleanup)
 	mux.HandleFunc("POST /ui/tokens/create", routes.createToken)
 	mux.HandleFunc("POST /ui/tokens/revoke", routes.revokeToken)
 	mux.HandleFunc("POST /ui/settings", routes.updateSettings)
@@ -232,8 +234,26 @@ func (u *uiRoutes) dashboard(w http.ResponseWriter, r *http.Request) {
 		registeredIDs[id] = struct{}{}
 		page.ManagedVehicles = append(page.ManagedVehicles, vehiclePageRow{ID: id})
 	}
+	cleanupVehicles, err := broker.ListVehiclesRequiringCleanup(r.Context(), u.db)
+	if err != nil {
+		writeOperatorUnavailable(w)
+		return
+	}
+	cleanupBlockedIDs := make(map[string]struct{}, len(cleanupVehicles))
+	for _, vehicle := range cleanupVehicles {
+		id := vehicle.ProviderVehicleID.String()
+		cleanupBlockedIDs[id] = struct{}{}
+		row := vehiclePageRow{
+			ID: id, CleanupState: string(vehicle.CleanupState),
+			CleanupFailure: string(vehicle.CleanupFailure),
+		}
+		if vehicle.CleanupAttemptedAt != nil {
+			row.CleanupAttempt = vehicle.CleanupAttemptedAt.UTC().Format(time.RFC3339)
+		}
+		page.CleanupVehicles = append(page.CleanupVehicles, row)
+	}
 	if page.VehicleDiscoveryAvailable {
-		page.ProviderVehicles = markRegisteredVehicles(page.ProviderVehicles, registeredIDs)
+		page.ProviderVehicles = markRegisteredVehicles(page.ProviderVehicles, registeredIDs, cleanupBlockedIDs)
 	}
 	tokens, err := broker.ListAppTokens(r.Context(), u.db)
 	if err != nil {

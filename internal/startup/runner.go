@@ -64,11 +64,32 @@ func (r *Runner) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	cleanupVehicles, err := broker.ListVehiclesRequiringCleanup(ctx, r.db)
+	if err != nil {
+		return err
+	}
+	cleanupFailed := false
+	for _, vehicle := range cleanupVehicles {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := broker.RetryVehicleCleanup(ctx, r.db, vehicle.ProviderVehicleID); err != nil {
+			cleanupFailed = true
+		}
+	}
 	vehicles, err := broker.ListRegisteredVehicles(ctx, r.db)
 	if err != nil {
 		return err
 	}
 	if len(vehicles) == 0 {
+		category := broker.FailureStorageUnavailable
+		if cleanupFailed {
+			if err := r.recordStartupOutcome(ctx, true, category); err != nil {
+				return err
+			}
+		} else if err := r.recordStartupOutcome(ctx, false, category); err != nil {
+			return err
+		}
 		return nil
 	}
 	connection, err := broker.GetConnection(ctx, r.db)
@@ -79,8 +100,11 @@ func (r *Runner) Run(ctx context.Context) error {
 		return errors.New("startup initialization requires an active provider connection")
 	}
 
-	failed := false
+	failed := cleanupFailed
 	failureCategory := broker.FailureProviderUnavailable
+	if cleanupFailed {
+		failureCategory = broker.FailureStorageUnavailable
+	}
 	for _, vehicle := range vehicles {
 		// Eligibility uses ManagedVehicle.registered and latestCachedDataObservationTime
 		// with StartupRefreshConfiguration.freshnessThresholdSeconds.
@@ -143,24 +167,26 @@ func (r *Runner) Run(ctx context.Context) error {
 			failed = true
 		}
 	}
-	scope, err := broker.ParseFailureScope("startup_initialization")
-	if err != nil {
-		return err
-	}
-	if failed {
-		err = broker.RecordFailure(ctx, r.db, broker.FailureState{
-			Scope: scope, SanitizedCategory: failureCategory, OccurredAt: r.now().UTC(),
-		})
-	} else {
-		err = broker.ClearFailure(ctx, r.db, scope)
-	}
-	if err != nil {
+	if err := r.recordStartupOutcome(ctx, failed, failureCategory); err != nil {
 		return err
 	}
 	if failed {
 		return ErrRefreshIncomplete
 	}
 	return nil
+}
+
+func (r *Runner) recordStartupOutcome(ctx context.Context, failed bool, category broker.FailureCategory) error {
+	scope, err := broker.ParseFailureScope("startup_initialization")
+	if err != nil {
+		return err
+	}
+	if failed {
+		return broker.RecordFailure(ctx, r.db, broker.FailureState{
+			Scope: scope, SanitizedCategory: category, OccurredAt: r.now().UTC(),
+		})
+	}
+	return broker.ClearFailure(ctx, r.db, scope)
 }
 
 func startupEligible(now time.Time, observed *time.Time, thresholdSeconds int64) bool {
