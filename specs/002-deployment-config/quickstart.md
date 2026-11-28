@@ -69,3 +69,6 @@ deployment-network isolation. Those scenarios require separate evidence. The
 default-path tests verify selection and safe failure when the host default file
 is absent, without writing `/etc`; default-socket selection is also covered by
 unit tests. Successful operation using those defaults remains open in T026.
+An attempt to create an isolated host with `bwrap` failed because the
+environment does not permit creation of a new namespace. An isolated host or
+container with working namespaces is needed; do not write the real `/etc`.

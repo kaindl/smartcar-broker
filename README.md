@@ -19,7 +19,9 @@ and operator UI.
 > failure cases. The expanded contract suite also rejects the pre-migration
 > executable. Listener, database, operator and provider YAML field mappings
 > are covered. The Go tests, race tests, build and vulnerability scan pass with
-> Go 1.26.11. See the [validation quickstart](specs/002-deployment-config/quickstart.md)
+> Go 1.26.11. Default-path startup still needs an isolated environment; the
+> available namespace sandbox could not be created. See the
+> [validation quickstart](specs/002-deployment-config/quickstart.md)
 > and [task breakdown](specs/002-deployment-config/tasks.md) for remaining checks.
 
 ## Features
