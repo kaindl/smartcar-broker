@@ -47,7 +47,9 @@ and operator UI.
 
 ## Requirements
 
-- Linux host and Go 1.26 or newer. Use a patched Go toolchain for deployment.
+- Linux host and Go 1.26.11 or newer with current security fixes for deployment.
+  The local Go 1.26.8 toolchain has known reachable standard-library
+  vulnerabilities; see the [dependency review](specs/002-deployment-config/research.md).
 - A Smartcar application configured with the required permissions, signals,
   webhook subscription, public HTTPS webhook URL, and private HTTPS Connect
   redirect URI.

@@ -44,6 +44,22 @@ distribution incorporating the module must include the exact-version
 `LICENSE` and applicable `NOTICE` alongside the distribution. A whole-module
 vulnerability check remains required under T025.
 
+### Whole-module vulnerability check (T025, 2026-11-28)
+
+`govulncheck` was not installed, so
+`go run golang.org/x/vuln/cmd/govulncheck@latest ./...` was used. With the
+locally selected Go 1.26.8 toolchain it reported 13 reachable standard-library
+vulnerabilities (including GO-2026-6859, fixed in Go 1.26.11), and two
+additional imported-package vulnerabilities not reached by this code. It
+reported zero vulnerabilities in required modules.
+
+`GOTOOLCHAIN=go1.26.11 go run golang.org/x/vuln/cmd/govulncheck@latest ./...`
+reported **No vulnerabilities found**. Build and deploy using Go 1.26.11 or
+newer with current security fixes; a binary built using the older local
+toolchain is not covered by that clean result. The exact v3.0.6 module still
+contains both `LICENSE` and `NOTICE`, which must accompany applicable future
+redistributions as described above.
+
 ### CLI selection
 
 - **Decision**: Accept `--config PATH` or `--config=PATH` exactly once as a global option before `serve` or a socket-using command; default to `/etc/smartcar-broker/config.yaml`. Reject missing/empty values, repetitions and misplaced options without connecting or starting. `connect` remains a UI-only diagnostic and needs no config; invalid commands do not connect. Contract spells out precedence.
