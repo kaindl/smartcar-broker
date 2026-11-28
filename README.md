@@ -186,6 +186,8 @@ group. They read the default configuration file; prefix each command with
 `--config /path/to/config.yaml` to select another file and its socket.
 The CLI validates the entire YAML structure but only the socket's semantics;
 it does not open provider credential files, TLS files or the database.
+Socket authorization still uses the connecting process's kernel-provided user
+and group credentials, including for CLI commands run over SSH.
 
 ```sh
 ./bin/smartcar-broker status
