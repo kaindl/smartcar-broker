@@ -115,7 +115,7 @@ description: "Implementation tasks for deployment configuration"
 
 **Purpose**: Update operator guidance for the implemented behavior and complete end-to-end verification.
 
-- [ ] T022 Update root `README.md` with the implemented config-file setup, CLI selection and migration guidance, replacing only environment-based instructions made obsolete by the feature and retaining accurate DB/credential/listener guidance.
+- [X] T022 Update root `README.md` with the implemented config-file setup, CLI selection and migration guidance, replacing only environment-based instructions made obsolete by the feature and retaining accurate DB/credential/listener guidance.
 - [X] T023 Update `specs/002-deployment-config/quickstart.md` with final runnable validation commands and scenarios; clearly distinguish automated checks from operator-only acceptance such as the SC-005 migration exercise.
 - [ ] T024 [P] Verify the feature against the contract inventory and run `go test ./tests/contract/... ./tests/integration/...`, `go test ./...`, `go test -race ./...`, and `go build -o ./bin/smartcar-broker ./cmd/smartcar-broker`; record results in `specs/002-deployment-config/quickstart.md`.
 - [X] T025 [P] Run `govulncheck ./...` and recheck the selected dependency's exact-version advisories and packaged license/NOTICE obligations; record evidence and any merge-blocking issue in `specs/002-deployment-config/research.md`.
