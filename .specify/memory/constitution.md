@@ -47,18 +47,31 @@ or malformed data MUST be rejected safely. Boundary changes MUST include tests f
 valid and invalid data. Rationale: explicit boundary checks reduce risks from
 untrusted or unexpected remote and local inputs.
 
+### VIII. README Currency
+Every project change MUST include an update to the root `README.md`. The update
+MUST describe the change's impact on the project's purpose, features, setup,
+configuration, usage, or validation as applicable. This requirement applies to
+code, tests, specifications, contracts, dependencies, tooling, and documentation;
+no change is exempt because it is internal or has no user-visible behavior.
+Rationale: the GitHub project landing page must remain a reliable guide to the
+current project and every contribution.
+
 ## Implementation Constraints
 
 - Library selection and dependency additions MUST conform to Principles I and VI.
 - REST API definitions MUST use OpenAPI as the authoritative documented contract.
 - Interface data received across process or network boundaries MUST be validated
   before use.
+- Every project change MUST update the root `README.md` in accordance with
+  Principle VIII.
 
 ## Development Workflow
 
 - For interface work, contributors MUST establish or update the contract tests
   before implementation and verify the tests fail for the intended missing or
   incorrect behavior.
+- Every change MUST update the root `README.md`; the update is required even
+  when the change does not alter user-visible behavior.
 - Changes MUST include tests that exercise affected behavior and MUST pass the
   relevant automated checks before merge.
 - Code review MUST check these principles, API documentation, dependency rationale,
@@ -79,4 +92,4 @@ version and last-amended date. Contributors and reviewers MUST assess compliance
 with the constitution during implementation and review; deviations require an
 approved amendment before the nonconforming change is merged.
 
-**Version**: 2.0.0 | **Ratified**: 2026-11-24 | **Last Amended**: 2026-11-25
+**Version**: 2.1.0 | **Ratified**: 2026-11-24 | **Last Amended**: 2026-11-28
