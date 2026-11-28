@@ -21,34 +21,33 @@ type ServiceConfig struct {
 }
 
 func (d Deployment) ValidateService() (ServiceConfig, error) {
-	listener := func(value DeploymentListener) (Listener, error) {
+	listener := func(section string, value DeploymentListener) (Listener, error) {
 		result := Listener{Addresses: value.Addresses, Port: value.Port, TrustedTerminator: value.TrustedTerminator}
 		if value.TLSCertFile != nil {
 			if *value.TLSCertFile == "" {
-				return Listener{}, errors.New("empty TLS certificate path")
+				return Listener{}, fmt.Errorf("%s.tls_cert_file must not be empty", section)
 			}
 			result.TLSCertFile = *value.TLSCertFile
 		}
 		if value.TLSKeyFile != nil {
 			if *value.TLSKeyFile == "" {
-				return Listener{}, errors.New("empty TLS key path")
+				return Listener{}, fmt.Errorf("%s.tls_key_file must not be empty", section)
 			}
 			result.TLSKeyFile = *value.TLSKeyFile
 		}
 		return result, nil
 	}
-	webhook, err := listener(d.Webhook)
+	webhook, err := listener("webhook", d.Webhook)
 	if err != nil {
-		return ServiceConfig{}, errors.New("webhook TLS configuration is invalid")
+		return ServiceConfig{}, err
 	}
-	api, err := listener(d.API)
+	api, err := listener("api", d.API)
 	if err != nil {
-		return ServiceConfig{}, errors.New("api TLS configuration is invalid")
+		return ServiceConfig{}, err
 	}
 	listeners, err := NormalizeListeners(webhook, api)
 	if err != nil {
-		// Listener validation may include an untrusted address.
-		return ServiceConfig{}, errors.New("webhook or api listener configuration is invalid")
+		return ServiceConfig{}, err
 	}
 	if d.Database.Path == "" || strings.ContainsRune(d.Database.Path, '\x00') {
 		return ServiceConfig{}, errors.New("database.path is required and must be valid")

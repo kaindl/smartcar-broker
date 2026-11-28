@@ -715,7 +715,7 @@ func BootstrapClient(ctx context.Context, path string, password, confirmation []
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	rawConn, err := dialer.DialContext(ctx, "unix", path)
 	if err != nil {
-		return errors.New("cannot connect to the local operator socket")
+		return errors.New("cannot connect to the local operator socket (operator.socket_path)")
 	}
 	conn, ok := rawConn.(*net.UnixConn)
 	if !ok {

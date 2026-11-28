@@ -96,11 +96,12 @@ func runServer(ctx context.Context, settings config.ServiceConfig) error {
 	listeners, databasePath, socketPath, groupID := settings.Listeners, settings.Database, settings.Socket, settings.GroupID
 	references, redirect := settings.References, settings.RedirectURI
 	resolver := fileSecrets{}
+	fields := [...]string{"provider.application_id_file", "provider.client_secret_file", "provider.management_token_file"}
 	var managementToken []byte
 	for i, reference := range references {
 		secret, err := resolver.ResolveSecret(ctx, reference)
 		if err != nil {
-			return fmt.Errorf("provider credential %d: %w", i+1, err)
+			return fmt.Errorf("%s: %w", fields[i], err)
 		}
 		if i == 2 {
 			managementToken = secret
@@ -130,7 +131,7 @@ func runServer(ctx context.Context, settings config.ServiceConfig) error {
 	}
 	bound, err := server.BindListeners(listeners)
 	if err != nil {
-		return errors.New("cannot bind configured listeners or load TLS files")
+		return err
 	}
 	defer bound.Close()
 	socket, err := operator.ListenOperatorSocket(operator.OperatorSocketConfig{
@@ -139,7 +140,7 @@ func runServer(ctx context.Context, settings config.ServiceConfig) error {
 		Vehicles:   provider,
 	})
 	if err != nil {
-		return errors.New("cannot create operator socket")
+		return errors.New("cannot create operator socket; check operator.socket_path and operator.group_id")
 	}
 	defer socket.Close()
 

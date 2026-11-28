@@ -35,21 +35,24 @@ func BindListeners(settings config.Listeners) (*BoundListeners, error) {
 		validated.Webhook.Addresses[0] == "0.0.0.0" && validated.Webhook.Addresses[1] == "::"
 	webhookTLS, err := listenerTLS(validated.Webhook)
 	if err != nil {
-		return nil, fmt.Errorf("webhook TLS: %w", err)
+		return nil, errors.New("cannot load webhook.tls_cert_file and webhook.tls_key_file")
 	}
 	apiTLS, err := listenerTLS(validated.API)
 	if err != nil {
-		return nil, fmt.Errorf("private API TLS: %w", err)
+		return nil, errors.New("cannot load api.tls_cert_file and api.tls_key_file")
 	}
 	bound := &BoundListeners{}
 	bound.Webhook, err = bindGroup(validated.Webhook, webhookTLS, defaultAll)
 	if err != nil {
-		return nil, fmt.Errorf("bind webhook listener: %w", err)
+		return nil, errors.New("cannot bind listener for webhook.addresses and webhook.port")
 	}
 	bound.API, err = bindGroup(validated.API, apiTLS, false)
 	if err != nil {
 		closeErr := bound.Close()
-		return nil, errors.Join(fmt.Errorf("bind private API listener: %w", err), closeErr)
+		if closeErr != nil {
+			return nil, errors.Join(errors.New("cannot bind listener for api.addresses and api.port"), errors.New("cannot close webhook listener"))
+		}
+		return nil, errors.New("cannot bind listener for api.addresses and api.port")
 	}
 	return bound, nil
 }

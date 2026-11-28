@@ -35,42 +35,42 @@ func NormalizeListeners(webhook, api Listener) (Listeners, error) {
 	}
 	listeners.API.Addresses = append([]string(nil), api.Addresses...)
 	if len(listeners.API.Addresses) == 0 {
-		return Listeners{}, errors.New("private API listener requires explicit addresses")
+		return Listeners{}, errors.New("api.addresses requires at least one explicit address")
 	}
-	if err := validateListener(listeners.Webhook, false); err != nil {
-		return Listeners{}, fmt.Errorf("webhook listener: %w", err)
+	if err := validateListener("webhook", listeners.Webhook, false); err != nil {
+		return Listeners{}, err
 	}
-	if err := validateListener(listeners.API, true); err != nil {
-		return Listeners{}, fmt.Errorf("private API listener: %w", err)
+	if err := validateListener("api", listeners.API, true); err != nil {
+		return Listeners{}, err
 	}
 	return listeners, nil
 }
 
-func validateListener(listener Listener, private bool) error {
+func validateListener(section string, listener Listener, private bool) error {
 	if listener.Port < 1 || listener.Port > 65535 {
-		return errors.New("port must be between 1 and 65535")
+		return fmt.Errorf("%s.port must be between 1 and 65535", section)
 	}
 	hasCert, hasKey := listener.TLSCertFile != "", listener.TLSKeyFile != ""
 	if hasCert != hasKey {
-		return errors.New("both TLS certificate and private key are required")
+		return fmt.Errorf("%s.tls_cert_file and %s.tls_key_file are required together", section, section)
 	}
 	if !hasCert && !listener.TrustedTerminator {
-		return errors.New("TLS certificate or explicitly trusted TLS terminator is required")
+		return fmt.Errorf("%s.tls_cert_file and %s.tls_key_file or %s.trusted_terminator are required", section, section, section)
 	}
 	if hasCert && listener.TrustedTerminator {
-		return errors.New("TLS certificate and trusted plaintext terminator cannot both be configured")
+		return fmt.Errorf("%s.tls_cert_file and %s.tls_key_file cannot be combined with %s.trusted_terminator", section, section, section)
 	}
 	seen := make(map[netip.Addr]bool, len(listener.Addresses))
 	for _, value := range listener.Addresses {
 		address, err := netip.ParseAddr(value)
 		if err != nil || address.IsMulticast() || address.Is4In6() {
-			return fmt.Errorf("invalid IP listen address %q", value)
+			return fmt.Errorf("%s.addresses contains an invalid IP address", section)
 		}
 		if private && address.IsUnspecified() {
-			return errors.New("private API listener cannot bind an all-interface address")
+			return errors.New("api.addresses cannot contain an all-interface address")
 		}
 		if seen[address] {
-			return fmt.Errorf("duplicate listen address %q", value)
+			return fmt.Errorf("%s.addresses contains a duplicate IP address", section)
 		}
 		seen[address] = true
 	}

@@ -287,6 +287,14 @@ func TestLinuxOperatorSocketAllowsBootstrap(t *testing.T) {
 	}
 }
 
+func TestBootstrapSocketFailureNamesConfigurationField(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secret-sentinel.sock")
+	err := operator.BootstrapClient(context.Background(), path, []byte("password"), []byte("password"))
+	if err == nil || !strings.Contains(err.Error(), "operator.socket_path") || strings.Contains(err.Error(), "secret-sentinel") {
+		t.Fatalf("socket failure did not identify the configuration safely: %v", err)
+	}
+}
+
 func TestLinuxOperatorSocketDeniesUnauthorizedPeer(t *testing.T) {
 	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "socket-unauthorized.db"))
 	path := startOperatorIntegrationSocket(t, db, operator.LinuxOperatorAuthorizer{OwnerUID: ^uint32(0), GroupID: ^uint32(0)})
