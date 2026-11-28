@@ -131,7 +131,7 @@ func TestDirectSocketStatusMatchesAuthenticatedUI(t *testing.T) {
 
 func TestSocketAuthorizesKernelPeerBeforeDispatch(t *testing.T) {
 	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "socket-peer.db"))
-	denied := errors.New("physical local console required")
+	denied := errors.New("operator identity not authorized")
 	recorder := integrationPeerRecorder{peer: make(chan operator.ConsolePeer, 1), deny: denied}
 	path := startOperatorIntegrationSocket(t, db, recorder)
 	response := sendOperatorSocketRequest(t, path, map[string]any{"operation": "status"})
@@ -143,24 +143,37 @@ func TestSocketAuthorizesKernelPeerBeforeDispatch(t *testing.T) {
 		if peer.PID != os.Getpid() || peer.UID != uint32(os.Getuid()) || peer.GID != uint32(os.Getgid()) {
 			t.Fatalf("socket authorizer received peer %+v, want current process credentials", peer)
 		}
+		groups, err := os.Getgroups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(peer.Groups) != len(groups) {
+			t.Fatalf("socket peer groups = %v, want %v", peer.Groups, groups)
+		}
+		for i, group := range groups {
+			if peer.Groups[i] != uint32(group) {
+				t.Fatalf("socket peer groups = %v, want %v", peer.Groups, groups)
+			}
+		}
 	case <-time.After(time.Second):
 		t.Fatal("socket did not consult the console authorizer using kernel peer credentials")
 	}
 }
 
-func TestLinuxConsoleSocketRejectsNoninteractiveSSHProcess(t *testing.T) {
+func TestLinuxOperatorAuthorizerAllowsSSHEnvironment(t *testing.T) {
 	const helperVariable = "SMARTCAR_BROKER_CONSOLE_AUTH_HELPER"
 	if os.Getenv(helperVariable) == "1" {
-		err := (operator.LinuxConsoleAuthorizer{}).AuthorizeConsole(context.Background(), operator.ConsolePeer{
+		err := (operator.LinuxOperatorAuthorizer{OwnerUID: uint32(os.Geteuid()), GroupID: uint32(os.Getgid())}).AuthorizeConsole(context.Background(), operator.ConsolePeer{
 			PID: os.Getpid(), UID: uint32(os.Getuid()), GID: uint32(os.Getgid()),
 		})
-		if err == nil {
+		if err != nil {
+			_, _ = os.Stderr.WriteString(err.Error())
 			os.Exit(1)
 		}
 		os.Exit(0)
 	}
 
-	command := exec.Command(os.Args[0], "-test.run=^TestLinuxConsoleSocketRejectsNoninteractiveSSHProcess$")
+	command := exec.Command(os.Args[0], "-test.run=^TestLinuxOperatorAuthorizerAllowsSSHEnvironment$")
 	command.Env = append(os.Environ(), helperVariable+"=1", "SSH_TTY=/dev/pts/99")
 	nullInput, err := os.Open("/dev/null")
 	if err != nil {
@@ -169,6 +182,67 @@ func TestLinuxConsoleSocketRejectsNoninteractiveSSHProcess(t *testing.T) {
 	defer nullInput.Close()
 	command.Stdin = nullInput
 	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("noninteractive SSH helper was not rejected by the console authorizer: %v; output=%s", err, output)
+		t.Fatalf("authorized process with SSH environment was rejected: %v; output=%s", err, output)
+	}
+}
+
+func TestLinuxOperatorSocketAllowsDirectClient(t *testing.T) {
+	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "socket-os-authorization.db"))
+	path := startOperatorIntegrationSocket(t, db, operator.LinuxOperatorAuthorizer{OwnerUID: uint32(os.Geteuid()), GroupID: uint32(os.Getgid())})
+	response := sendOperatorSocketRequest(t, path, map[string]any{"operation": "status"})
+	if response["ok"] != true {
+		t.Fatalf("authorized direct socket client was rejected: %#v", response)
+	}
+}
+
+func TestLinuxOperatorSocketAllowsBootstrap(t *testing.T) {
+	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "socket-bootstrap-authorization.db"))
+	path := startOperatorIntegrationSocket(t, db, operator.LinuxOperatorAuthorizer{OwnerUID: uint32(os.Geteuid()), GroupID: uint32(os.Getgid())})
+	password := []byte("integration operator password")
+	if err := operator.BootstrapClient(context.Background(), path, password, password); err != nil {
+		t.Fatalf("authorized socket bootstrap was rejected: %v", err)
+	}
+}
+
+func TestLinuxOperatorSocketDeniesUnauthorizedPeer(t *testing.T) {
+	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "socket-unauthorized.db"))
+	path := startOperatorIntegrationSocket(t, db, operator.LinuxOperatorAuthorizer{OwnerUID: ^uint32(0), GroupID: ^uint32(0)})
+	response := sendOperatorSocketRequest(t, path, map[string]any{"operation": "status"})
+	if response["ok"] == true {
+		t.Fatal("unauthorized peer was allowed to run an operator command")
+	}
+	password := []byte("integration operator password")
+	if err := operator.BootstrapClient(context.Background(), path, password, password); err == nil {
+		t.Fatal("unauthorized peer was allowed to initialize operator credentials")
+	}
+}
+
+func TestLinuxOperatorSocketAllowsSupplementaryGroup(t *testing.T) {
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range groups {
+		if group == os.Getgid() {
+			continue
+		}
+		db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "socket-supplementary-group.db"))
+		path := startOperatorIntegrationSocket(t, db, operator.LinuxOperatorAuthorizer{OwnerUID: ^uint32(0), GroupID: uint32(group)})
+		response := sendOperatorSocketRequest(t, path, map[string]any{"operation": "status"})
+		if response["ok"] != true {
+			t.Fatalf("authorized supplementary group was rejected: %#v", response)
+		}
+		return
+	}
+	t.Skip("current process has no supplementary group different from its primary group")
+}
+
+func TestLinuxOperatorSocketAllowsCLIWithSSHEnvironment(t *testing.T) {
+	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "socket-ssh-cli.db"))
+	path := startOperatorIntegrationSocket(t, db, operator.LinuxOperatorAuthorizer{OwnerUID: uint32(os.Geteuid()), GroupID: uint32(os.Getgid())})
+	command := exec.Command("go", "run", "../../cmd/smartcar-broker", "status")
+	command.Env = append(os.Environ(), "SMARTCAR_BROKER_SOCKET="+path, "SSH_TTY=/dev/pts/99")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("authorized CLI with SSH environment was rejected: %v; output=%s", err, output)
 	}
 }

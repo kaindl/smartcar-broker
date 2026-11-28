@@ -33,6 +33,11 @@ pass. Record the test environment and results against each success criterion.
   `SMARTCAR_BROKER_SOCKET` defaults to `/run/smartcar-broker/operator.sock`;
   its parent directory must already exist and not be group/world-writable.
   `SMARTCAR_BROKER_OPERATOR_GROUP_ID` optionally sets the socket group ID.
+  The parent must also be searchable by designated operators. The socket
+  owner and members of its designated group may use the CLI or connect
+  directly, regardless of terminal type. Linux peer credentials include
+  supplementary groups; failure to retrieve them denies the request.
+  SSH socket-forwarding policy is outside the broker's security boundary.
 - Set `SMARTCAR_BROKER_APPLICATION_ID_FILE`,
   `SMARTCAR_BROKER_CLIENT_SECRET_FILE`, and
   `SMARTCAR_BROKER_MANAGEMENT_TOKEN_FILE` to absolute paths of regular,

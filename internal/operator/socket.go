@@ -1,5 +1,5 @@
-// Package operator implements shared operator authentication and local-console
-// bootstrap boundaries.
+// Package operator implements shared operator authentication and local-socket
+// access boundaries.
 package operator
 
 import (
@@ -18,7 +18,9 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
+	"golang.org/x/sys/unix"
 	"smartcar-broker/internal/broker"
 )
 
@@ -74,12 +76,12 @@ type operatorSocketToken struct {
 // OperatorSocketConfig supplies the shared broker services exposed through
 // the authenticated local operator socket.
 type OperatorSocketConfig struct {
-	DB       *sql.DB
-	Path     string
-	GroupID  int
-	Console  ConsoleAuthorizer
-	Vehicles VehicleDiscoverer
-	Now      func() time.Time
+	DB         *sql.DB
+	Path       string
+	GroupID    int
+	Authorizer ConsoleAuthorizer
+	Vehicles   VehicleDiscoverer
+	Now        func() time.Time
 }
 
 // BootstrapSocket serves authenticated operator commands over a protected
@@ -88,7 +90,7 @@ type OperatorSocketConfig struct {
 type BootstrapSocket struct {
 	listener   *net.UnixListener
 	db         *sql.DB
-	console    ConsoleAuthorizer
+	authorizer ConsoleAuthorizer
 	vehicles   VehicleDiscoverer
 	now        func() time.Time
 	path       string
@@ -101,15 +103,15 @@ type BootstrapSocket struct {
 // retained for callers that do not need provider vehicle discovery.
 func ListenBootstrapSocket(db *sql.DB, path string, groupID int, console ConsoleAuthorizer) (*BootstrapSocket, error) {
 	return ListenOperatorSocket(OperatorSocketConfig{
-		DB: db, Path: path, GroupID: groupID, Console: console,
+		DB: db, Path: path, GroupID: groupID, Authorizer: console,
 	})
 }
 
 // ListenOperatorSocket creates a mode-0660 Unix socket in an existing
 // protected directory. Existing paths are never unlinked or overwritten.
 func ListenOperatorSocket(config OperatorSocketConfig) (*BootstrapSocket, error) {
-	if config.DB == nil || config.Console == nil {
-		return nil, errors.New("operator socket requires a database and console authorizer")
+	if config.DB == nil || config.Authorizer == nil {
+		return nil, errors.New("operator socket requires a database and OS peer authorizer")
 	}
 	if config.GroupID < 0 {
 		return nil, errors.New("operator socket group ID must be non-negative")
@@ -173,7 +175,7 @@ func ListenOperatorSocket(config OperatorSocketConfig) (*BootstrapSocket, error)
 	return &BootstrapSocket{
 		listener:   listener,
 		db:         config.DB,
-		console:    config.Console,
+		authorizer: config.Authorizer,
 		vehicles:   config.Vehicles,
 		now:        now,
 		path:       absolute,
@@ -234,9 +236,9 @@ func (s *BootstrapSocket) handleConnection(ctx context.Context, conn *net.UnixCo
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	peer, err := unixPeerCredentials(conn)
-	if err != nil || s.console.AuthorizeConsole(ctx, peer) != nil {
+	if err != nil || s.authorizer.AuthorizeConsole(ctx, peer) != nil {
 		writeBootstrapResponse(conn, bootstrapResponse{
-			Error: "operator command requires an authorized physical local console",
+			Error: "operator command requires an authorized OS user or group",
 		})
 		return
 	}
@@ -558,16 +560,46 @@ func unixPeerCredentials(conn *net.UnixConn) (ConsolePeer, error) {
 		return ConsolePeer{}, errors.New("cannot inspect Unix-socket peer")
 	}
 	var credential *syscall.Ucred
+	var groups []uint32
 	var controlErr error
 	if err := raw.Control(func(fd uintptr) {
 		credential, controlErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+		if controlErr == nil {
+			groups, controlErr = unixPeerGroups(int(fd))
+		}
 	}); err != nil {
 		return ConsolePeer{}, errors.New("cannot inspect Unix-socket peer")
 	}
 	if controlErr != nil || credential == nil || credential.Pid <= 0 {
 		return ConsolePeer{}, errors.New("Unix-socket peer credentials are unavailable")
 	}
-	return ConsolePeer{PID: int(credential.Pid), UID: credential.Uid, GID: credential.Gid}, nil
+	return ConsolePeer{PID: int(credential.Pid), UID: credential.Uid, GID: credential.Gid, Groups: groups}, nil
+}
+
+func unixPeerGroups(fd int) ([]uint32, error) {
+	var size uint32
+	_, _, errno := syscall.Syscall6(syscall.SYS_GETSOCKOPT, uintptr(fd), syscall.SOL_SOCKET,
+		unix.SO_PEERGROUPS, 0, uintptr(unsafe.Pointer(&size)), 0)
+	if errno != 0 && errno != syscall.ERANGE {
+		return nil, errno
+	}
+	if size == 0 {
+		return nil, nil
+	}
+	// Linux limits supplementary groups to 65536.
+	if size%4 != 0 || size > 65536*4 {
+		return nil, errors.New("invalid Unix-socket peer group data")
+	}
+	groups := make([]uint32, size/4)
+	_, _, errno = syscall.Syscall6(syscall.SYS_GETSOCKOPT, uintptr(fd), syscall.SOL_SOCKET,
+		unix.SO_PEERGROUPS, uintptr(unsafe.Pointer(&groups[0])), uintptr(unsafe.Pointer(&size)), 0)
+	if errno != 0 {
+		return nil, errno
+	}
+	if size%4 != 0 || size > uint32(len(groups))*4 {
+		return nil, errors.New("invalid Unix-socket peer group data")
+	}
+	return groups[:size/4], nil
 }
 
 func writeBootstrapResponse(writer io.Writer, response bootstrapResponse) {

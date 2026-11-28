@@ -34,21 +34,21 @@ func openOperatorContractStore(t *testing.T, path string) *sql.DB {
 	return db
 }
 
-func TestPasswordInitializationRequiresPhysicalConsoleAndIsOneTime(t *testing.T) {
+func TestPasswordInitializationRequiresOSAuthorizationAndIsOneTime(t *testing.T) {
 	ctx := context.Background()
 	db := openOperatorContractStore(t, filepath.Join(t.TempDir(), "operator-init.db"))
 	password := "correct horse battery staple"
 
-	denied := contractConsoleAuthorizer{err: errors.New("not a physical local console")}
+	denied := contractConsoleAuthorizer{err: errors.New("operator identity is not authorized")}
 	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), operator.ConsolePeer{}, denied); err == nil {
-		t.Fatal("remote/non-console bootstrap was accepted")
+		t.Fatal("unauthorized bootstrap was accepted")
 	}
 	var credentials int
 	if err := db.QueryRow(`SELECT count(*) FROM operator_credentials`).Scan(&credentials); err != nil {
 		t.Fatal(err)
 	}
 	if credentials != 0 {
-		t.Fatal("failed console authorization initialized credentials")
+		t.Fatal("failed OS authorization initialized credentials")
 	}
 
 	allowed := contractConsoleAuthorizer{}
@@ -56,7 +56,7 @@ func TestPasswordInitializationRequiresPhysicalConsoleAndIsOneTime(t *testing.T)
 		t.Fatal("password confirmation mismatch was accepted")
 	}
 	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), operator.ConsolePeer{}, allowed); err != nil {
-		t.Fatalf("initialize from authorized physical console: %v", err)
+		t.Fatalf("initialize from authorized OS identity: %v", err)
 	}
 	if err := operator.InitializePassword(ctx, db, []byte(password), []byte(password), operator.ConsolePeer{}, allowed); err == nil {
 		t.Fatal("operator credential was initialized more than once")

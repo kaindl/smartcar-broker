@@ -176,7 +176,9 @@ func runServer(ctx context.Context, getenv func(string) string) error {
 	}
 	defer bound.Close()
 	socket, err := operator.ListenOperatorSocket(operator.OperatorSocketConfig{
-		DB: db, Path: socketPath, GroupID: groupID, Console: operator.LinuxConsoleAuthorizer{}, Vehicles: provider,
+		DB: db, Path: socketPath, GroupID: groupID,
+		Authorizer: operator.LinuxOperatorAuthorizer{OwnerUID: uint32(os.Geteuid()), GroupID: uint32(groupID)},
+		Vehicles:   provider,
 	})
 	if err != nil {
 		return err

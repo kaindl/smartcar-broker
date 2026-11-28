@@ -43,15 +43,15 @@ func startBootstrapSocket(t *testing.T, db *sql.DB, authorizer contractConsoleAu
 	return path
 }
 
-func TestBootstrapSocketRequiresPhysicalConsoleAndProtectsSocket(t *testing.T) {
+func TestBootstrapSocketRequiresOSAuthorizationAndProtectsSocket(t *testing.T) {
 	ctx := context.Background()
 	db := openOperatorContractStore(t, filepath.Join(t.TempDir(), "operator-bootstrap.db"))
 	deniedPath := startBootstrapSocket(t, db, contractConsoleAuthorizer{
-		err: errors.New("caller is not on the active local console"),
+		err: errors.New("caller is not an authorized OS identity"),
 	})
 
 	if err := operator.BootstrapClient(ctx, deniedPath, []byte("correct horse battery staple"), []byte("correct horse battery staple")); err == nil {
-		t.Fatal("bootstrap succeeded for a non-console peer")
+		t.Fatal("bootstrap succeeded for an unauthorized peer")
 	}
 
 	var credentials int
@@ -59,7 +59,7 @@ func TestBootstrapSocketRequiresPhysicalConsoleAndProtectsSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	if credentials != 0 {
-		t.Fatal("denied socket peer initialized operator credentials")
+		t.Fatal("unauthorized socket peer initialized operator credentials")
 	}
 
 	allowedPath := startBootstrapSocket(t, db, contractConsoleAuthorizer{})

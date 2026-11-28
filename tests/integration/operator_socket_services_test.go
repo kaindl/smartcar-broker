@@ -39,7 +39,7 @@ func TestOperatorSocketDispatchesSharedServicesWithoutLeakingTokenSecrets(t *tes
 	now := time.Date(2026, 11, 26, 0, 10, 0, 0, time.UTC)
 	path := startOperatorIntegrationSocketWithConfig(t, operator.OperatorSocketConfig{
 		DB: db, Path: filepath.Join(t.TempDir(), "operator.sock"), GroupID: os.Getgid(),
-		Console: integrationConsoleAuthorizer{}, Vehicles: provider, Now: func() time.Time { return now },
+		Authorizer: integrationConsoleAuthorizer{}, Vehicles: provider, Now: func() time.Time { return now },
 	})
 
 	listed := sendOperatorSocketRequest(t, path, map[string]any{"operation": "vehicles.list"})

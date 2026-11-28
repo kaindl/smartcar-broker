@@ -4,50 +4,34 @@ package operator
 
 import (
 	"context"
-	"os"
 	"testing"
 )
 
-func TestLinuxConsoleAuthorizerRejectsMissingPeerProcess(t *testing.T) {
-	err := (LinuxConsoleAuthorizer{}).AuthorizeConsole(context.Background(), ConsolePeer{
-		PID: 0,
-		UID: uint32(os.Getuid()),
-		GID: uint32(os.Getgid()),
-	})
-	if err == nil {
-		t.Fatal("peer without a process identity was authorized")
+func TestLinuxOperatorAuthorizer(t *testing.T) {
+	authorizer := LinuxOperatorAuthorizer{OwnerUID: 1001, GroupID: 2001}
+	tests := []struct {
+		name string
+		peer ConsolePeer
+		want bool
+	}{
+		{"owner", ConsolePeer{PID: 1, UID: 1001, GID: 3001}, true},
+		{"primary group", ConsolePeer{PID: 1, UID: 1002, GID: 2001}, true},
+		{"supplementary group", ConsolePeer{PID: 1, UID: 1002, GID: 3001, Groups: []uint32{3002, 2001}}, true},
+		{"unauthorized", ConsolePeer{PID: 1, UID: 1002, GID: 3001, Groups: []uint32{3002}}, false},
+		{"missing peer", ConsolePeer{UID: 1001, GID: 2001}, false},
 	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := authorizer.AuthorizeConsole(context.Background(), tt.peer)
+			if (err == nil) != tt.want {
+				t.Fatalf("authorization error = %v, want authorized = %v", err, tt.want)
+			}
+		})
+	}
 
-func TestProcessTTYNumberParsesCommandWithParentheses(t *testing.T) {
-	// Field 2 (comm) may contain spaces and closing parentheses; parsing starts
-	// after the final ')' before the remaining fixed-position fields.
-	stat := []byte("123 (operator (worker)) S 1 2 3 1025 5 6 7")
-	number, err := processTTYNumber(stat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if number != 1025 {
-		t.Fatalf("got tty number %d, want 1025", number)
-	}
-}
-
-func TestVirtualConsoleNameRejectsPseudoTerminalAndControlTTY(t *testing.T) {
-	for _, name := range []string{"pts/0", "tty0", "tty", "tty-1", "tty1/.."} {
-		if isVirtualConsoleName(name) {
-			t.Errorf("accepted non-console name %q", name)
-		}
-	}
-	if !isVirtualConsoleName("tty12") {
-		t.Fatal("rejected a valid virtual console name")
-	}
-}
-
-func TestSSHEnvironmentMarkersAreRejected(t *testing.T) {
-	if !hasSSHEnvironment([]byte("HOME=/home/operator\x00SSH_TTY=/dev/pts/2\x00")) {
-		t.Fatal("SSH_TTY marker was not detected")
-	}
-	if hasSSHEnvironment([]byte("HOME=/home/operator\x00TERM=linux\x00")) {
-		t.Fatal("ordinary console environment was treated as SSH")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := authorizer.AuthorizeConsole(ctx, ConsolePeer{PID: 1, UID: 1001}); err == nil {
+		t.Fatal("authorized a peer with a canceled context")
 	}
 }

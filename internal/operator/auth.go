@@ -49,9 +49,7 @@ var loginLimiter = struct {
 	blockedTill time.Time
 }{}
 
-// ConsoleAuthorizer proves that bootstrap is being requested from an allowed
-// physical local console. The Linux implementation is supplied by the
-// bootstrap/socket boundary, not by an HTTP handler.
+// ConsoleAuthorizer verifies the OS identity of an operator socket peer.
 type ConsoleAuthorizer interface {
 	AuthorizeConsole(context.Context, ConsolePeer) error
 }
@@ -59,9 +57,10 @@ type ConsoleAuthorizer interface {
 // ConsolePeer identifies the operating-system process authenticated by the
 // Unix socket's kernel peer-credential mechanism.
 type ConsolePeer struct {
-	PID int
-	UID uint32
-	GID uint32
+	PID    int
+	UID    uint32
+	GID    uint32
+	Groups []uint32
 }
 
 // SessionCredentials contains the one-time session bearer and CSRF token
@@ -72,18 +71,17 @@ type SessionCredentials struct {
 	ExpiresAt time.Time
 }
 
-// InitializePassword stores the first operator password only after a physical
-// console authorization and matching confirmation. It does not create user or
-// role records.
+// InitializePassword stores the first operator password after OS authorization
+// and matching confirmation. It does not create user or role records.
 func InitializePassword(ctx context.Context, db *sql.DB, password, confirmation []byte, peer ConsolePeer, console ConsoleAuthorizer) error {
 	if ctx == nil || db == nil {
 		return errors.New("password initialization requires a context and database")
 	}
 	if console == nil {
-		return errors.New("password initialization requires physical console authorization")
+		return errors.New("password initialization requires OS authorization")
 	}
 	if err := console.AuthorizeConsole(ctx, peer); err != nil {
-		return errors.New("operator password initialization requires a physical local console")
+		return errors.New("operator password initialization requires OS authorization")
 	}
 	return initializePasswordAuthorized(ctx, db, password, confirmation)
 }
