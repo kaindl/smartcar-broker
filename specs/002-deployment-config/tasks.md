@@ -79,7 +79,7 @@ description: "Implementation tasks for deployment configuration"
 
 ### Tests for User Story 3
 
-- [ ] T014 [P] [US3] Add integration coverage for each provider credential file's missing, unreadable, non-regular, insecure and invalid-content failures, output redaction, and database threshold/state preservation across restart in `tests/integration/deployment_secrets_state_test.go`.
+- [X] T014 [P] [US3] Add integration coverage for each provider credential file's missing, unreadable, non-regular, insecure and invalid-content failures, output redaction, and database threshold/state preservation across restart in `tests/integration/deployment_secrets_state_test.go` and `tests/contract/deployment_config_test.go`.
 
 ### Implementation for User Story 3
 
