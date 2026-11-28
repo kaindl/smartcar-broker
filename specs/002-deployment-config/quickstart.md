@@ -22,6 +22,10 @@ unsupported operator command`, and a missing selected file did not produce the
 required file diagnostic. The nonzero result was expected; no implementation
 or dependency change preceded it. The suite was expanded after implementation;
 the original red gate did not cover the full contract inventory.
+After expansion, the suite was also compiled and run against an isolated copy
+of pre-migration commit `28da18c`: it compiled and failed on the missing
+`--config` behavior and environment isolation. This later retrospective run
+does not change when the tests were authored.
 
 ## Automated validation after implementation
 

@@ -134,6 +134,17 @@ func TestDeploymentConfigContract(t *testing.T) {
 			t.Fatalf("CLI rejected typed service-only settings: %v: %s", err, out)
 		}
 	})
+	t.Run("omitted socket does not use legacy environment", func(t *testing.T) {
+		if _, err := os.Lstat("/run/smartcar-broker/operator.sock"); err == nil {
+			t.Skip("host has a default operator socket; do not contact it in this test")
+		} else if !os.IsNotExist(err) {
+			t.Skipf("cannot safely determine default socket state: %v", err)
+		}
+		out, err := run("{}", []string{"--config", configPath, "status"}, "SMARTCAR_BROKER_SOCKET="+socket)
+		if err == nil || !strings.Contains(out, "cannot connect to operator socket") || strings.Contains(out, "Connection: active") {
+			t.Fatalf("omitted socket used legacy environment: %v: %s", err, out)
+		}
+	})
 	t.Run("size limit is inclusive", func(t *testing.T) {
 		content := valid + "#" + strings.Repeat("x", 1048576-len(valid)-1)
 		out, err := run(content, []string{"--config", configPath, "status"})
