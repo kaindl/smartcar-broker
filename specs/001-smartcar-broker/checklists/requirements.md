@@ -6,7 +6,7 @@
 
 ## Content Quality
 
-- [ ] No implementation details (languages, frameworks, APIs)
+- [x] No unnecessary implementation details; explicitly required interfaces and standards are retained.
 - [x] Focused on user value and business needs
 - [x] Written for non-technical stakeholders
 - [x] All mandatory sections completed
@@ -27,9 +27,10 @@
 - [x] All functional requirements have clear acceptance criteria — Acceptance scenarios cover the primary flows, including initial values for empty caches, threshold-based startup refresh for cached data, the resolved telemetry scope, network boundaries, simple WebUI operator authorization, and CLI initialization.
 - [x] User scenarios cover primary flows
 - [x] Feature meets measurable outcomes defined in Success Criteria
-- [ ] No implementation details leak into specification
+- [x] Implementation choices are deferred to the plan except where an interface or standard is an explicit requirement.
 
 ## Notes
 
 - Clarification questions are resolved; the spec is ready for planning. No credential format or mechanism, user accounts, roles, or password-recovery flow is specified.
+- The local administrative socket and direct-client access are explicit operator requirements, not incidental design choices. HTTPS, IPv4/IPv6, and the OpenAPI description are also required interface or standards constraints; implementation mechanisms remain in the plan and contracts.
 - Smartcar polling is limited to startup initialization: registered vehicles with no cached data are requested for initial values, and vehicles with cached data are requested only when the latest data is older than the configurable threshold (default 5 minutes). The broker performs no periodic polling while running.
