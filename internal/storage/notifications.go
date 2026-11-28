@@ -41,6 +41,8 @@ type SignalProjectionRecord struct {
 	Error                 string
 }
 
+const eventDeduplicationRetentionMillis int64 = 7 * 24 * 60 * 60 * 1000
+
 // PersistNotification stores an event idempotently and updates the raw cache
 // only for a newly received, registered vehicle event with a strictly newer
 // sequence. Out-of-order events are retained with state "ignored".
@@ -101,8 +103,28 @@ func PersistNotification(ctx context.Context, db *sql.DB, record NotificationRec
 	}
 
 	return WithTx(ctx, db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM notifications
+			WHERE event_id IN (
+				SELECT event_id FROM event_deduplication WHERE expires_at <= ?
+			) AND event_id NOT IN (SELECT event_id FROM raw_snapshots)
+		`, receivedAt); err != nil {
+			return fmt.Errorf("expire old notification payloads: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM event_deduplication WHERE expires_at <= ?
+		`, receivedAt); err != nil {
+			return fmt.Errorf("expire old event deduplication markers: %w", err)
+		}
+
 		var duplicate int
-		err := tx.QueryRowContext(ctx, `SELECT 1 FROM notifications WHERE event_id = ?`, record.EventID).Scan(&duplicate)
+		err := tx.QueryRowContext(ctx, `
+			SELECT 1 WHERE EXISTS (
+				SELECT 1 FROM event_deduplication WHERE event_id = ?
+			) OR EXISTS (
+				SELECT 1 FROM notifications WHERE event_id = ?
+			)
+		`, record.EventID, record.EventID).Scan(&duplicate)
 		switch {
 		case err == nil:
 			return nil
@@ -121,6 +143,16 @@ func PersistNotification(ctx context.Context, db *sql.DB, record NotificationRec
 			return nil
 		case err != nil:
 			return fmt.Errorf("check notification vehicle registration: %w", err)
+		}
+
+		if receivedAt > math.MaxInt64-eventDeduplicationRetentionMillis {
+			return errors.New("notification timestamp exceeds event deduplication retention range")
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO event_deduplication (event_id, first_seen_at, expires_at)
+			VALUES (?, ?, ?)
+		`, record.EventID, receivedAt, receivedAt+eventDeduplicationRetentionMillis); err != nil {
+			return fmt.Errorf("persist event deduplication marker: %w", err)
 		}
 
 		processingState := record.ProcessingState
@@ -187,6 +219,85 @@ func PersistNotification(ctx context.Context, db *sql.DB, record NotificationRec
 		}
 		return nil
 	})
+}
+
+// CleanupVehicleData atomically removes a vehicle's cached values and stored
+// webhook payloads, retaining independent event-ID deduplication markers.
+func CleanupVehicleData(ctx context.Context, db *sql.DB, vehicleID string) error {
+	if ctx == nil || db == nil || !validNotificationIdentifier(vehicleID) {
+		return errors.New("vehicle cleanup requires a context, database, and valid vehicle ID")
+	}
+	attemptedAt := time.Now().UTC().UnixMilli()
+	return WithTx(ctx, db, func(tx *sql.Tx) error {
+		var registered int
+		var cleanupState string
+		if err := tx.QueryRowContext(ctx, `
+			SELECT registered, cleanup_state FROM managed_vehicles WHERE provider_vehicle_id = ?
+		`, vehicleID).Scan(&registered, &cleanupState); err != nil {
+			return fmt.Errorf("read vehicle cleanup state: %w", err)
+		}
+		if registered != 0 {
+			return errors.New("cannot clean up a registered vehicle")
+		}
+		if cleanupState != "pending" && cleanupState != "failed" {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM raw_snapshots WHERE vehicle_id = ?`, vehicleID); err != nil {
+			return fmt.Errorf("delete raw vehicle snapshot: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM signal_projections WHERE vehicle_id = ?`, vehicleID); err != nil {
+			return fmt.Errorf("delete vehicle signal projections: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM notifications WHERE vehicle_id = ?`, vehicleID); err != nil {
+			return fmt.Errorf("delete stored vehicle notifications: %w", err)
+		}
+		result, err := tx.ExecContext(ctx, `
+			UPDATE managed_vehicles
+			SET latest_cached_data_observation_time = NULL,
+			    cleanup_state = 'none',
+			    cleanup_failure = NULL,
+			    cleanup_attempted_at = ?
+			WHERE provider_vehicle_id = ? AND registered = 0
+		`, attemptedAt, vehicleID)
+		if err != nil {
+			return fmt.Errorf("complete vehicle cleanup: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("check completed vehicle cleanup: %w", err)
+		}
+		if affected != 1 {
+			return fmt.Errorf("complete vehicle cleanup affected %d rows", affected)
+		}
+		return nil
+	})
+}
+
+// MarkVehicleCleanupFailed records a sanitized outcome separately from a
+// failed cleanup transaction, so the durable unregister transition survives.
+func MarkVehicleCleanupFailed(ctx context.Context, db *sql.DB, vehicleID string) error {
+	if ctx == nil || db == nil || !validNotificationIdentifier(vehicleID) {
+		return errors.New("vehicle cleanup failure requires a context, database, and valid vehicle ID")
+	}
+	result, err := db.ExecContext(ctx, `
+		UPDATE managed_vehicles
+		SET cleanup_state = 'failed',
+		    cleanup_failure = 'storage_unavailable',
+		    cleanup_attempted_at = ?
+		WHERE provider_vehicle_id = ? AND registered = 0
+		  AND cleanup_state IN ('pending', 'failed')
+	`, time.Now().UTC().UnixMilli(), vehicleID)
+	if err != nil {
+		return fmt.Errorf("record sanitized vehicle cleanup failure: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check recorded vehicle cleanup failure: %w", err)
+	}
+	if affected != 1 {
+		return fmt.Errorf("record vehicle cleanup failure affected %d rows", affected)
+	}
+	return nil
 }
 
 func validateSignalProjectionRecord(projection SignalProjectionRecord) error {

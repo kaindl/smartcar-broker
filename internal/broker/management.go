@@ -187,10 +187,11 @@ func RegisterVehicle(ctx context.Context, db *sql.DB, connectionID ConnectionID,
 
 		var registered bool
 		var generation int64
+		var cleanupState string
 		err := tx.QueryRowContext(ctx, `
-			SELECT registered, registration_generation
+			SELECT registered, registration_generation, cleanup_state
 			FROM managed_vehicles WHERE provider_vehicle_id = ?
-		`, vehicleID.String()).Scan(&registered, &generation)
+		`, vehicleID.String()).Scan(&registered, &generation, &cleanupState)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			_, err = tx.ExecContext(ctx, `
@@ -204,6 +205,9 @@ func RegisterVehicle(ctx context.Context, db *sql.DB, connectionID ConnectionID,
 		case err != nil:
 			return fmt.Errorf("load managed vehicle: %w", err)
 		case !registered:
+			if cleanupState != string(VehicleCleanupNone) {
+				return errors.New("vehicle registration is blocked until pending cleanup succeeds")
+			}
 			if generation == math.MaxInt64 {
 				return errors.New("vehicle registration generation exhausted")
 			}
@@ -219,7 +223,8 @@ func RegisterVehicle(ctx context.Context, db *sql.DB, connectionID ConnectionID,
 
 		result, err = scanManagedVehicle(tx.QueryRowContext(ctx, `
 			SELECT provider_vehicle_id, connection_id, registered,
-			       registration_generation, latest_cached_data_observation_time
+			       registration_generation, latest_cached_data_observation_time,
+			       cleanup_state, cleanup_failure, cleanup_attempted_at
 			FROM managed_vehicles WHERE provider_vehicle_id = ?
 		`, vehicleID.String()))
 		if err != nil {
@@ -233,8 +238,8 @@ func RegisterVehicle(ctx context.Context, db *sql.DB, connectionID ConnectionID,
 	return result, nil
 }
 
-// UnregisterVehicle removes a vehicle from client-facing management reads and
-// increments its generation when registration state changes.
+// UnregisterVehicle durably hides a vehicle before removing cached data and
+// stored webhook payloads. Event deduplication markers are intentionally kept.
 func UnregisterVehicle(ctx context.Context, db *sql.DB, vehicleID VehicleID) (ManagedVehicle, error) {
 	if vehicleID.IsZero() {
 		return ManagedVehicle{}, errors.New("vehicle ID is required")
@@ -247,10 +252,11 @@ func UnregisterVehicle(ctx context.Context, db *sql.DB, vehicleID VehicleID) (Ma
 	err := storage.WithTx(ctx, db, func(tx *sql.Tx) error {
 		var registered bool
 		var generation int64
+		var cleanupState string
 		err := tx.QueryRowContext(ctx, `
-			SELECT registered, registration_generation
+			SELECT registered, registration_generation, cleanup_state
 			FROM managed_vehicles WHERE provider_vehicle_id = ?
-		`, vehicleID.String()).Scan(&registered, &generation)
+		`, vehicleID.String()).Scan(&registered, &generation, &cleanupState)
 		if err != nil {
 			return fmt.Errorf("load managed vehicle for unregister: %w", err)
 		}
@@ -260,7 +266,8 @@ func UnregisterVehicle(ctx context.Context, db *sql.DB, vehicleID VehicleID) (Ma
 			}
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE managed_vehicles
-				SET registered = 0, registration_generation = registration_generation + 1
+				SET registered = 0, registration_generation = registration_generation + 1,
+				    cleanup_state = 'pending', cleanup_failure = NULL
 				WHERE provider_vehicle_id = ? AND registered = 1
 			`, vehicleID.String()); err != nil {
 				return fmt.Errorf("unregister managed vehicle: %w", err)
@@ -268,7 +275,8 @@ func UnregisterVehicle(ctx context.Context, db *sql.DB, vehicleID VehicleID) (Ma
 		}
 		result, err = scanManagedVehicle(tx.QueryRowContext(ctx, `
 			SELECT provider_vehicle_id, connection_id, registered,
-			       registration_generation, latest_cached_data_observation_time
+			       registration_generation, latest_cached_data_observation_time,
+			       cleanup_state, cleanup_failure, cleanup_attempted_at
 			FROM managed_vehicles WHERE provider_vehicle_id = ?
 		`, vehicleID.String()))
 		if err != nil {
@@ -279,7 +287,94 @@ func UnregisterVehicle(ctx context.Context, db *sql.DB, vehicleID VehicleID) (Ma
 	if err != nil {
 		return ManagedVehicle{}, err
 	}
-	return result, nil
+	if result.Registered || result.CleanupState == VehicleCleanupNone {
+		return result, nil
+	}
+	return runVehicleCleanup(ctx, db, vehicleID)
+}
+
+// RetryVehicleCleanup retries deletion for a durable, unregistered vehicle.
+// It never changes registration state or contacts the provider.
+func RetryVehicleCleanup(ctx context.Context, db *sql.DB, vehicleID VehicleID) (ManagedVehicle, error) {
+	if vehicleID.IsZero() {
+		return ManagedVehicle{}, errors.New("vehicle ID is required")
+	}
+	if _, err := ParseVehicleID(vehicleID.String()); err != nil {
+		return ManagedVehicle{}, err
+	}
+	vehicle, err := getManagedVehicle(ctx, db, vehicleID)
+	if err != nil {
+		return ManagedVehicle{}, err
+	}
+	if vehicle.Registered {
+		return ManagedVehicle{}, errors.New("cannot clean up a registered vehicle")
+	}
+	if vehicle.CleanupState == VehicleCleanupNone {
+		return vehicle, nil
+	}
+	return runVehicleCleanup(ctx, db, vehicleID)
+}
+
+// ListVehiclesRequiringCleanup returns unregistered vehicles with durable
+// pending or failed cleanup state for startup/operator retry.
+func ListVehiclesRequiringCleanup(ctx context.Context, db *sql.DB) ([]ManagedVehicle, error) {
+	if ctx == nil || db == nil {
+		return nil, errors.New("vehicle cleanup listing requires a context and database")
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT provider_vehicle_id, connection_id, registered,
+		       registration_generation, latest_cached_data_observation_time,
+		       cleanup_state, cleanup_failure, cleanup_attempted_at
+		FROM managed_vehicles
+		WHERE registered = 0 AND cleanup_state IN ('pending', 'failed')
+		ORDER BY provider_vehicle_id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list vehicles requiring cleanup: %w", err)
+	}
+	defer rows.Close()
+	vehicles := make([]ManagedVehicle, 0)
+	for rows.Next() {
+		vehicle, err := scanManagedVehicle(rows)
+		if err != nil {
+			return nil, fmt.Errorf("decode vehicle requiring cleanup: %w", err)
+		}
+		vehicles = append(vehicles, vehicle)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate vehicles requiring cleanup: %w", err)
+	}
+	return vehicles, nil
+}
+
+func runVehicleCleanup(ctx context.Context, db *sql.DB, vehicleID VehicleID) (ManagedVehicle, error) {
+	if err := storage.CleanupVehicleData(ctx, db, vehicleID.String()); err != nil {
+		if markErr := storage.MarkVehicleCleanupFailed(ctx, db, vehicleID.String()); markErr != nil {
+			err = errors.Join(err, fmt.Errorf("record cleanup outcome: %w", markErr))
+		}
+		vehicle, loadErr := getManagedVehicle(ctx, db, vehicleID)
+		if loadErr != nil {
+			return ManagedVehicle{}, errors.Join(err, loadErr)
+		}
+		return vehicle, err
+	}
+	return getManagedVehicle(ctx, db, vehicleID)
+}
+
+func getManagedVehicle(ctx context.Context, db *sql.DB, vehicleID VehicleID) (ManagedVehicle, error) {
+	if ctx == nil || db == nil {
+		return ManagedVehicle{}, errors.New("vehicle lookup requires a context and database")
+	}
+	vehicle, err := scanManagedVehicle(db.QueryRowContext(ctx, `
+		SELECT provider_vehicle_id, connection_id, registered,
+		       registration_generation, latest_cached_data_observation_time,
+		       cleanup_state, cleanup_failure, cleanup_attempted_at
+		FROM managed_vehicles WHERE provider_vehicle_id = ?
+	`, vehicleID.String()))
+	if err != nil {
+		return ManagedVehicle{}, fmt.Errorf("load managed vehicle: %w", err)
+	}
+	return vehicle, nil
 }
 
 // ListRegisteredVehicles returns only vehicles currently eligible for client
@@ -290,7 +385,8 @@ func ListRegisteredVehicles(ctx context.Context, db *sql.DB) ([]ManagedVehicle, 
 	}
 	rows, err := db.QueryContext(ctx, `
 		SELECT provider_vehicle_id, connection_id, registered,
-		       registration_generation, latest_cached_data_observation_time
+		       registration_generation, latest_cached_data_observation_time,
+		       cleanup_state, cleanup_failure, cleanup_attempted_at
 		FROM managed_vehicles WHERE registered = 1
 		ORDER BY provider_vehicle_id
 	`)
@@ -324,8 +420,14 @@ func scanManagedVehicle(row rowScanner) (ManagedVehicle, error) {
 		registered      bool
 		generation      int64
 		observedAt      sql.NullInt64
+		cleanupState    string
+		cleanupFailure  sql.NullString
+		cleanupAt       sql.NullInt64
 	)
-	if err := row.Scan(&rawVehicleID, &rawConnectionID, &registered, &generation, &observedAt); err != nil {
+	if err := row.Scan(
+		&rawVehicleID, &rawConnectionID, &registered, &generation, &observedAt,
+		&cleanupState, &cleanupFailure, &cleanupAt,
+	); err != nil {
 		return ManagedVehicle{}, err
 	}
 	vehicleID, err := ParseVehicleID(rawVehicleID)
@@ -339,15 +441,31 @@ func scanManagedVehicle(row rowScanner) (ManagedVehicle, error) {
 	if generation < 0 {
 		return ManagedVehicle{}, errors.New("stored registration generation is negative")
 	}
+	cleanup := VehicleCleanupState(cleanupState)
+	if cleanup != VehicleCleanupNone && cleanup != VehicleCleanupPending && cleanup != VehicleCleanupFailed {
+		return ManagedVehicle{}, errors.New("stored vehicle cleanup state is invalid")
+	}
 	result := ManagedVehicle{
 		ProviderVehicleID:      vehicleID,
 		ConnectionID:           connectionID,
 		Registered:             registered,
 		RegistrationGeneration: uint64(generation),
+		CleanupState:           cleanup,
+	}
+	if cleanupFailure.Valid {
+		category, err := ParseFailureCategory(cleanupFailure.String)
+		if err != nil {
+			return ManagedVehicle{}, fmt.Errorf("stored cleanup failure is invalid: %w", err)
+		}
+		result.CleanupFailure = category
 	}
 	if observedAt.Valid {
 		value := time.UnixMilli(observedAt.Int64).UTC()
 		result.LatestCachedDataObservationTime = &value
+	}
+	if cleanupAt.Valid {
+		value := time.UnixMilli(cleanupAt.Int64).UTC()
+		result.CleanupAttemptedAt = &value
 	}
 	return result, nil
 }

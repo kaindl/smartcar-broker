@@ -444,7 +444,8 @@ func TestUnregisterWinsAgainstNotificationAlreadyInFlight(t *testing.T) {
 
 func TestUnregisterDeletesPayloadCacheAndRetainsDeduplicationMarker(t *testing.T) {
 	ctx := context.Background()
-	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "unregister-deletes-cache.db"))
+	path := filepath.Join(t.TempDir(), "unregister-deletes-cache.db")
+	db := openWebhookIntegrationDB(t, path)
 	initializeRegisteredIntegrationVehicle(t, db)
 	eventID := "event-retained-after-unregister"
 	if response := sendIntegrationWebhook(handlerWithDB(db), integrationEvent(eventID, 1, "cleanup-me")); response.Code != http.StatusOK {
@@ -487,5 +488,20 @@ func TestUnregisterDeletesPayloadCacheAndRetainsDeduplicationMarker(t *testing.T
 	}
 	if registered != 0 || cleanupState != "none" {
 		t.Fatalf("successful cleanup state = registered %d cleanup %q, want 0/none", registered, cleanupState)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = openWebhookIntegrationDB(t, path)
+	if err := db.QueryRowContext(ctx, `
+		SELECT count(*) FROM event_deduplication WHERE event_id = ?
+	`, eventID).Scan(&markerCount); err != nil || markerCount != 1 {
+		t.Fatalf("deduplication marker after restart = %d, error %v; want 1", markerCount, err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		SELECT count(*) FROM notifications WHERE vehicle_id = ?
+	`, vehicleID.String()).Scan(&markerCount); err != nil || markerCount != 0 {
+		t.Fatalf("payload count after restart = %d, error %v; want 0", markerCount, err)
 	}
 }

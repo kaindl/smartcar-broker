@@ -346,7 +346,18 @@ type ManagedVehicle struct {
 	Registered                      bool
 	RegistrationGeneration          uint64
 	LatestCachedDataObservationTime *time.Time
+	CleanupState                    VehicleCleanupState
+	CleanupFailure                  FailureCategory
+	CleanupAttemptedAt              *time.Time
 }
+
+type VehicleCleanupState string
+
+const (
+	VehicleCleanupNone    VehicleCleanupState = "none"
+	VehicleCleanupPending VehicleCleanupState = "pending"
+	VehicleCleanupFailed  VehicleCleanupState = "failed"
+)
 
 type Notification struct {
 	EventID         EventID

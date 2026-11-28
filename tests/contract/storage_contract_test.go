@@ -129,6 +129,65 @@ func TestMigrationAddsDurableCleanupStateAndIndependentEventDeduplication(t *tes
 	}
 }
 
+func TestMigrationFromV1BackfillsDeduplicationAndPendingCleanup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "upgrade-v1.db")
+	seed, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`CREATE TABLE managed_vehicles (
+			provider_vehicle_id TEXT PRIMARY KEY,
+			registered INTEGER NOT NULL,
+			registration_generation INTEGER NOT NULL,
+			latest_cached_data_observation_time INTEGER
+		)`,
+		`CREATE TABLE notifications (
+			event_id TEXT PRIMARY KEY,
+			vehicle_id TEXT NOT NULL,
+			received_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE raw_snapshots (vehicle_id TEXT PRIMARY KEY)`,
+		`CREATE TABLE signal_projections (vehicle_id TEXT, signal_code TEXT)`,
+		`INSERT INTO managed_vehicles VALUES ('vehicle-v1', 0, 2, 1700000000000)`,
+		`INSERT INTO notifications VALUES ('event-v1', 'vehicle-v1', 1700000000000)`,
+		`INSERT INTO raw_snapshots VALUES ('vehicle-v1')`,
+		`PRAGMA user_version = 1`,
+	} {
+		if _, err := seed.Exec(statement); err != nil {
+			seed.Close()
+			t.Fatalf("seed v1 database: %v", err)
+		}
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db := openTestStore(t, path)
+	var state string
+	if err := db.QueryRow(`
+		SELECT cleanup_state FROM managed_vehicles WHERE provider_vehicle_id = 'vehicle-v1'
+	`).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "pending" {
+		t.Fatalf("legacy unregistered vehicle cleanup state = %q, want pending", state)
+	}
+	var firstSeen, expires int64
+	if err := db.QueryRow(`
+		SELECT first_seen_at, expires_at FROM event_deduplication WHERE event_id = 'event-v1'
+	`).Scan(&firstSeen, &expires); err != nil {
+		t.Fatal(err)
+	}
+	if firstSeen != 1700000000000 || expires-firstSeen != 7*24*60*60*1000 {
+		t.Fatalf("backfilled event marker = (%d, %d), want seven-day retention", firstSeen, expires)
+	}
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 2 {
+		t.Fatalf("upgraded schema version = %d, error %v; want 2", version, err)
+	}
+}
+
 func TestForeignKeysRejectOrphanManagedVehicle(t *testing.T) {
 	db := openTestStore(t, filepath.Join(t.TempDir(), "foreign-keys.db"))
 
