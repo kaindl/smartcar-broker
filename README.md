@@ -23,6 +23,9 @@ and operator UI.
 > [deployment configuration plan](specs/002-deployment-config/plan.md). The
 > [implementation task breakdown](specs/002-deployment-config/tasks.md) is a
 > planning artifact only; it does not mean the migration is implemented.
+> **Implementation status:** Work is in progress. T001's exact-version
+> `go.yaml.in/yaml/v3` v3.0.6 review approved conditional adoption; the
+> compiling contract tests and expected-failure gate are still pending.
 
 ## Features
 
