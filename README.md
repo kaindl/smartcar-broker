@@ -146,7 +146,8 @@ assumption; it does not configure or authenticate the proxy.
 The YAML file is limited to 1 MiB and one document; unknown or duplicate keys,
 nulls, aliases, anchors and explicit tags are rejected. Administrators must
 protect the file and its directory; the application does not enforce its owner
-or permissions. Keep credentials in the separate protected files.
+or permissions. Read access is still enforced by the operating system. Keep
+credentials in the separate protected files.
 Configuration failures identify the selected file and an error category without
 printing file contents or credential values.
 
