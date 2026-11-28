@@ -105,7 +105,7 @@ description: "Implementation tasks for deployment configuration"
 
 - [ ] T019 [US4] Sanitize YAML, filesystem, redirect and validator errors so diagnostics identify only trusted field paths/categories and safe location metadata, never raw values, unknown keys, snippets, credential contents or unsafe underlying messages, in `internal/config/deployment.go`, `internal/config/deployment_service.go`, and `cmd/smartcar-broker/serve.go`.
 - [ ] T020 [US4] Ensure selected config loading does not enforce owner or mode on the YAML file while preserving OS read access and all separate credential protections; cover this contract through `internal/config/deployment.go` and `tests/contract/deployment_config_errors_test.go`.
-- [ ] T021 [US4] Verify argument/config/resource failures exit nonzero before service startup or socket connection and never retry another path or environment source in `cmd/smartcar-broker/main.go`, `cmd/smartcar-broker/cli.go`, and `cmd/smartcar-broker/serve.go`.
+- [X] T021 [US4] Verify argument/config/resource failures exit nonzero before service startup or socket connection and never retry another path or environment source in `cmd/smartcar-broker/main.go`, `cmd/smartcar-broker/cli.go`, and `cmd/smartcar-broker/serve.go`.
 
 **Checkpoint**: Both invocation modes fail safely and diagnostically, with no unintended fallback or operation.
 

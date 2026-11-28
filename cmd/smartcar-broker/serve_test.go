@@ -254,10 +254,27 @@ func TestRunServerSeparatesRoutesAndShutsDown(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("SMARTCAR_BROKER_WEBHOOK_PORT", "1")
-	t.Setenv("SMARTCAR_BROKER_API_PORT", "1")
-	t.Setenv("SMARTCAR_BROKER_SOCKET", filepath.Join(dir, "wrong.sock"))
-	t.Setenv("SMARTCAR_BROKER_DATABASE", filepath.Join(dir, "wrong.db"))
+	for key, value := range map[string]string{
+		"SMARTCAR_BROKER_WEBHOOK_ADDRESSES":          "not-an-address",
+		"SMARTCAR_BROKER_WEBHOOK_PORT":               "1",
+		"SMARTCAR_BROKER_WEBHOOK_TLS_CERT":           "/missing-webhook-cert",
+		"SMARTCAR_BROKER_WEBHOOK_TLS_KEY":            "/missing-webhook-key",
+		"SMARTCAR_BROKER_WEBHOOK_TRUSTED_TERMINATOR": "false",
+		"SMARTCAR_BROKER_API_ADDRESSES":              "not-an-address",
+		"SMARTCAR_BROKER_API_PORT":                   "1",
+		"SMARTCAR_BROKER_API_TLS_CERT":               "/missing-api-cert",
+		"SMARTCAR_BROKER_API_TLS_KEY":                "/missing-api-key",
+		"SMARTCAR_BROKER_API_TRUSTED_TERMINATOR":     "false",
+		"SMARTCAR_BROKER_DATABASE":                   filepath.Join(dir, "wrong.db"),
+		"SMARTCAR_BROKER_SOCKET":                     filepath.Join(dir, "wrong.sock"),
+		"SMARTCAR_BROKER_OPERATOR_GROUP_ID":          "invalid",
+		"SMARTCAR_BROKER_APPLICATION_ID_FILE":        "/missing-app",
+		"SMARTCAR_BROKER_CLIENT_SECRET_FILE":         "/missing-secret",
+		"SMARTCAR_BROKER_MANAGEMENT_TOKEN_FILE":      "/missing-token",
+		"SMARTCAR_BROKER_REDIRECT_URI":               "invalid",
+	} {
+		t.Setenv(key, value)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- runCommand(ctx, []string{"--config", configPath, "serve"}) }()
