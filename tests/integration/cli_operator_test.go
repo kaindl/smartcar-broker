@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -302,8 +303,12 @@ func TestLinuxOperatorSocketAllowsSupplementaryGroup(t *testing.T) {
 func TestLinuxOperatorSocketAllowsCLIWithSSHEnvironment(t *testing.T) {
 	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "socket-ssh-cli.db"))
 	path := startOperatorIntegrationSocket(t, db, operator.LinuxOperatorAuthorizer{OwnerUID: uint32(os.Geteuid()), GroupID: uint32(os.Getgid())})
-	command := exec.Command("go", "run", "../../cmd/smartcar-broker", "status")
-	command.Env = append(os.Environ(), "SMARTCAR_BROKER_SOCKET="+path, "SSH_TTY=/dev/pts/99")
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(configPath, []byte("operator:\n  socket_path: "+strconv.Quote(path)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("go", "run", "../../cmd/smartcar-broker", "--config", configPath, "status")
+	command.Env = append(os.Environ(), "SMARTCAR_BROKER_SOCKET=/ignored", "SSH_TTY=/dev/pts/99")
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("authorized CLI with SSH environment was rejected: %v; output=%s", err, output)
 	}

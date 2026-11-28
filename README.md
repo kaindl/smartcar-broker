@@ -12,23 +12,9 @@ and operator UI.
 > environment acceptance are still outstanding. Treat the project as under
 > active validation, not as production-certified software.
 
-> **Configuration migration planned:** The
-> [deployment configuration specification](specs/002-deployment-config/spec.md)
-> describes a future YAML config file and removal of environment-based broker
-> settings. It is not implemented yet; use the environment-variable setup below
-> for the current version. Administrators will be responsible for protecting
-> the YAML file; the planned application does not enforce its ownership or
-> permissions. Separate provider credential-file checks remain required.
-> The proposed implementation and validation approach is documented in the
-> [deployment configuration plan](specs/002-deployment-config/plan.md). The
-> [implementation task breakdown](specs/002-deployment-config/tasks.md) is a
-> planning artifact only; it does not mean the migration is implemented.
-> **Implementation status:** Work is in progress. T001's exact-version
-> `go.yaml.in/yaml/v3` v3.0.6 review approved conditional adoption; the
-> initial black-box contract tests demonstrated the expected failure against
-> the environment-based implementation. The reviewed YAML parser dependency
-> and a strict shared loader and validation have been added; runtime
-> configuration has not yet changed.
+> **Configuration migration:** Daemon and local commands now read YAML rather
+> than `SMARTCAR_BROKER_*` environment variables. Migration validation remains
+> in progress; see the [task breakdown](specs/002-deployment-config/tasks.md).
 
 ## Features
 
@@ -82,7 +68,7 @@ The binary provides the daemon and local CLI. The service is started with
 
 ## Configure and run
 
-The service reads configuration from environment variables. Both listeners
+The service reads one YAML configuration file. Both listeners
 require a port. If no webhook address is given, it binds `0.0.0.0` and `::`.
 The API requires one or more explicit, non-wildcard IP addresses on the private
 network. The service fails startup if any configured address cannot be bound.
@@ -90,14 +76,14 @@ network. The service fails startup if any configured address cannot be bound.
 Each listener must use either its own certificate/key pair or an explicitly
 trusted HTTPS terminator:
 
-| Purpose | Environment variables |
+| Purpose | YAML settings |
 |---|---|
-| Webhook listener | `SMARTCAR_BROKER_WEBHOOK_PORT` (required), `SMARTCAR_BROKER_WEBHOOK_ADDRESSES` (optional; comma-separated), and either `SMARTCAR_BROKER_WEBHOOK_TLS_CERT` plus `SMARTCAR_BROKER_WEBHOOK_TLS_KEY` or `SMARTCAR_BROKER_WEBHOOK_TRUSTED_TERMINATOR=true` |
-| Private API/UI listener | `SMARTCAR_BROKER_API_PORT` and `SMARTCAR_BROKER_API_ADDRESSES` (both required), and either `SMARTCAR_BROKER_API_TLS_CERT` plus `SMARTCAR_BROKER_API_TLS_KEY` or `SMARTCAR_BROKER_API_TRUSTED_TERMINATOR=true` |
-| Persistent database | `SMARTCAR_BROKER_DATABASE` (required path) |
-| Local operator socket | `SMARTCAR_BROKER_SOCKET` (optional; defaults to `/run/smartcar-broker/operator.sock`) and `SMARTCAR_BROKER_OPERATOR_GROUP_ID` (optional numeric group ID) |
-| Smartcar provider | `SMARTCAR_BROKER_APPLICATION_ID_FILE`, `SMARTCAR_BROKER_CLIENT_SECRET_FILE`, and `SMARTCAR_BROKER_MANAGEMENT_TOKEN_FILE` (required absolute paths to protected files) |
-| Smartcar Connect callback | `SMARTCAR_BROKER_REDIRECT_URI` (required registered HTTPS URL ending in `/ui/connect/callback`) |
+| Webhook listener | `webhook.port` and optional `webhook.addresses`; TLS settings below |
+| Private API/UI listener | `api.port` and `api.addresses`; TLS settings below |
+| Persistent database | `database.path` (required path) |
+| Local operator socket | `operator.socket_path` (optional; defaults to `/run/smartcar-broker/operator.sock`) and `operator.group_id` (optional numeric group ID; defaults to the process group) |
+| Smartcar provider | `provider.application_id_file`, `provider.client_secret_file`, and `provider.management_token_file` (required absolute paths to protected files) |
+| Smartcar Connect callback | `provider.redirect_uri` (required registered HTTPS URL with path `/ui/connect/callback` and no query or fragment) |
 
 Secret files must be regular files owned by the broker user, inaccessible to
 group and other users, and contain a single-line value. Do not put provider
@@ -114,42 +100,60 @@ starting the service, and grant the broker user the necessary access. The
 broker trusts kernel-provided Unix-socket credentials; SSH socket-forwarding
 policy is outside its security boundary.
 
-Example environment (replace paths, addresses, ports, group ID, and hostnames
-with deployment values):
+Example `/etc/smartcar-broker/config.yaml` (replace paths, addresses, ports,
+group ID, and hostname with deployment values):
+
+```yaml
+webhook:
+  port: 8443
+  tls_cert_file: /etc/smartcar-broker/tls/webhook.crt
+  tls_key_file: /etc/smartcar-broker/tls/webhook.key
+api:
+  addresses: ["192.168.10.20"]
+  port: 8444
+  tls_cert_file: /etc/smartcar-broker/tls/api.crt
+  tls_key_file: /etc/smartcar-broker/tls/api.key
+database:
+  path: /var/lib/smartcar-broker/broker.db
+operator:
+  socket_path: /run/smartcar-broker/operator.sock
+  group_id: 2001
+provider:
+  application_id_file: /etc/smartcar-broker/secrets/application-id
+  client_secret_file: /etc/smartcar-broker/secrets/client-secret
+  management_token_file: /etc/smartcar-broker/secrets/management-token
+  redirect_uri: https://broker.example.net/ui/connect/callback
+```
 
 ```sh
-export SMARTCAR_BROKER_WEBHOOK_PORT=8443
-export SMARTCAR_BROKER_WEBHOOK_TLS_CERT=/etc/smartcar-broker/tls/webhook.crt
-export SMARTCAR_BROKER_WEBHOOK_TLS_KEY=/etc/smartcar-broker/tls/webhook.key
-
-export SMARTCAR_BROKER_API_ADDRESSES=192.168.10.20
-export SMARTCAR_BROKER_API_PORT=8444
-export SMARTCAR_BROKER_API_TLS_CERT=/etc/smartcar-broker/tls/api.crt
-export SMARTCAR_BROKER_API_TLS_KEY=/etc/smartcar-broker/tls/api.key
-
-export SMARTCAR_BROKER_DATABASE=/var/lib/smartcar-broker/broker.db
-export SMARTCAR_BROKER_SOCKET=/run/smartcar-broker/operator.sock
-export SMARTCAR_BROKER_OPERATOR_GROUP_ID=2001
-export SMARTCAR_BROKER_APPLICATION_ID_FILE=/etc/smartcar-broker/secrets/application-id
-export SMARTCAR_BROKER_CLIENT_SECRET_FILE=/etc/smartcar-broker/secrets/client-secret
-export SMARTCAR_BROKER_MANAGEMENT_TOKEN_FILE=/etc/smartcar-broker/secrets/management-token
-export SMARTCAR_BROKER_REDIRECT_URI=https://broker.example.net/ui/connect/callback
-
 ./bin/smartcar-broker serve
+# Or select another file, before the command:
+./bin/smartcar-broker --config /path/to/config.yaml serve
 ```
 
 For TLS termination at a trusted reverse proxy, omit the corresponding
-certificate/key pair and set that interface's `*_TRUSTED_TERMINATOR=true`
+certificate/key pair and set that interface's `trusted_terminator: true`
 instead. Restrict direct access to the broker's plaintext listener so only the
 trusted terminator can reach it. This option configures the broker's trust
 assumption; it does not configure or authenticate the proxy.
 
-See the [validation quickstart](specs/001-smartcar-broker/quickstart.md) for
-provider setup, listener checks, and acceptance scenarios.
+The YAML file is limited to 1 MiB and one document; unknown or duplicate keys,
+nulls, aliases, anchors and explicit tags are rejected. Administrators must
+protect the file and its directory; the application does not enforce its owner
+or permissions. Keep credentials in the separate protected files.
+
+To migrate, copy the existing environment settings into their corresponding
+YAML fields above, keep the same database and credential paths, and remove the
+old service environment settings. The broker does not use them as overrides or
+fallbacks. Existing database-managed settings and records remain in SQLite.
+Use the same file with the daemon and CLI; relative paths resolve from the
+process working directory. See the [deployment contract](specs/002-deployment-config/contracts/deployment-config.md)
+for the complete schema and the [validation quickstart](specs/002-deployment-config/quickstart.md)
+for acceptance scenarios.
 
 ## Initialize and use the operator UI
 
-1. Start the broker with the environment above.
+1. Start the broker with the configuration above.
 2. From an authorized interactive terminal on the broker host, initialize the
    web UI password. The password is entered twice without echo and is never
    passed as a command-line argument:
@@ -173,8 +177,8 @@ tokens do not grant access to the operator UI.
 ## CLI commands
 
 Run these commands as the broker user or a member of its designated operator
-group. Set `SMARTCAR_BROKER_SOCKET` in the CLI environment if the socket is not
-at the default path.
+group. They read the default configuration file; prefix each command with
+`--config /path/to/config.yaml` to select another file and its socket.
 
 ```sh
 ./bin/smartcar-broker status

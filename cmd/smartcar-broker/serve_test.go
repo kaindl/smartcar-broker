@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"smartcar-broker/internal/broker"
+	"smartcar-broker/internal/config"
 	"smartcar-broker/internal/storage"
 )
 
@@ -219,23 +220,21 @@ func TestRunServerSeparatesRoutesAndShutsDown(t *testing.T) {
 	for _, lease := range leases {
 		lease.Close()
 	}
-	env := map[string]string{
-		"SMARTCAR_BROKER_WEBHOOK_ADDRESSES":          "127.0.0.1",
-		"SMARTCAR_BROKER_WEBHOOK_PORT":               fmt.Sprint(ports[0]),
-		"SMARTCAR_BROKER_WEBHOOK_TRUSTED_TERMINATOR": "true",
-		"SMARTCAR_BROKER_API_ADDRESSES":              "127.0.0.1",
-		"SMARTCAR_BROKER_API_PORT":                   fmt.Sprint(ports[1]),
-		"SMARTCAR_BROKER_API_TRUSTED_TERMINATOR":     "true",
-		"SMARTCAR_BROKER_DATABASE":                   filepath.Join(dir, "broker.db"),
-		"SMARTCAR_BROKER_SOCKET":                     filepath.Join(socketDir, "operator.sock"),
-		"SMARTCAR_BROKER_APPLICATION_ID_FILE":        paths[0],
-		"SMARTCAR_BROKER_CLIENT_SECRET_FILE":         paths[1],
-		"SMARTCAR_BROKER_MANAGEMENT_TOKEN_FILE":      paths[2],
-		"SMARTCAR_BROKER_REDIRECT_URI":               "https://127.0.0.1/ui/connect/callback",
+	var deployment config.Deployment
+	deployment.Webhook = config.DeploymentListener{Addresses: []string{"127.0.0.1"}, Port: ports[0], TrustedTerminator: true}
+	deployment.API = config.DeploymentListener{Addresses: []string{"127.0.0.1"}, Port: ports[1], TrustedTerminator: true}
+	deployment.Database.Path = filepath.Join(dir, "broker.db")
+	socketPath := filepath.Join(socketDir, "operator.sock")
+	deployment.Operator.SocketPath = &socketPath
+	deployment.Provider.ApplicationIDFile, deployment.Provider.ClientSecretFile, deployment.Provider.ManagementTokenFile = paths[0], paths[1], paths[2]
+	deployment.Provider.RedirectURI = "https://127.0.0.1/ui/connect/callback"
+	settings, err := deployment.ValidateService()
+	if err != nil {
+		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- runServer(ctx, func(key string) string { return env[key] }) }()
+	go func() { done <- runServer(ctx, settings) }()
 	defer cancel()
 	client := &http.Client{Timeout: time.Second}
 	url := fmt.Sprintf("http://127.0.0.1:%d/api/v1/vehicles", ports[1])

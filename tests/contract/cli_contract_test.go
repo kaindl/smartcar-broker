@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -67,8 +68,11 @@ func (s fakeCLISocket) serve(response map[string]any) {
 
 func runCLIContract(t *testing.T, socketPath string, args ...string) (string, string, error) {
 	t.Helper()
-	command := exec.Command("go", append([]string{"run", "../../cmd/smartcar-broker"}, args...)...)
-	command.Env = append(os.Environ(), "SMARTCAR_BROKER_SOCKET="+socketPath)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("operator:\n  socket_path: "+strconv.Quote(socketPath)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("go", append([]string{"run", "../../cmd/smartcar-broker", "--config", path}, args...)...)
 	stdout, stderr := new(strings.Builder), new(strings.Builder)
 	command.Stdout = stdout
 	command.Stderr = stderr

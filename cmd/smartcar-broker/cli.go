@@ -111,7 +111,7 @@ func sendCLIRequest(ctx context.Context, socketPath string, request cliRequest) 
 	var response cliResponse
 	conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "unix", socketPath)
 	if err != nil {
-		return response, fmt.Errorf("connect to operator socket: %w", err)
+		return response, errors.New("cannot connect to operator socket")
 	}
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {

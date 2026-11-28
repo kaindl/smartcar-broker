@@ -10,10 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -94,49 +92,9 @@ func initializeStartup(ctx context.Context, db *sql.DB, provider startup.SignalP
 	return nil
 }
 
-func runServer(ctx context.Context, getenv func(string) string) error {
-	listeners, err := config.LoadListeners(getenv)
-	if err != nil {
-		return fmt.Errorf("listener configuration: %w", err)
-	}
-	databasePath := getenv("SMARTCAR_BROKER_DATABASE")
-	if databasePath == "" {
-		return errors.New("SMARTCAR_BROKER_DATABASE is required")
-	}
-	socketPath := getenv("SMARTCAR_BROKER_SOCKET")
-	if socketPath == "" {
-		socketPath = operatorSocketPath
-	}
-	groupID := os.Getgid()
-	if raw := getenv("SMARTCAR_BROKER_OPERATOR_GROUP_ID"); raw != "" {
-		groupID, err = strconv.Atoi(raw)
-		if err != nil || groupID < 0 {
-			return errors.New("SMARTCAR_BROKER_OPERATOR_GROUP_ID must be a non-negative group ID")
-		}
-	}
-	references := make([]broker.SecretReference, 3)
-	for i, name := range []string{
-		"SMARTCAR_BROKER_APPLICATION_ID_FILE",
-		"SMARTCAR_BROKER_CLIENT_SECRET_FILE",
-		"SMARTCAR_BROKER_MANAGEMENT_TOKEN_FILE",
-	} {
-		path := getenv(name)
-		if !filepath.IsAbs(path) {
-			return fmt.Errorf("%s must be an absolute path", name)
-		}
-		references[i], err = broker.ParseSecretReference("file:" + path)
-		if err != nil {
-			return fmt.Errorf("%s is invalid: %w", name, err)
-		}
-	}
-	redirect, err := broker.ParseRedirectURI(getenv("SMARTCAR_BROKER_REDIRECT_URI"))
-	if err != nil {
-		return fmt.Errorf("SMARTCAR_BROKER_REDIRECT_URI: %w", err)
-	}
-	parsedRedirect, err := url.Parse(redirect.String())
-	if err != nil || parsedRedirect.Path != "/ui/connect/callback" || parsedRedirect.RawQuery != "" {
-		return errors.New("SMARTCAR_BROKER_REDIRECT_URI must end with /ui/connect/callback and have no query")
-	}
+func runServer(ctx context.Context, settings config.ServiceConfig) error {
+	listeners, databasePath, socketPath, groupID := settings.Listeners, settings.Database, settings.Socket, settings.GroupID
+	references, redirect := settings.References, settings.RedirectURI
 	resolver := fileSecrets{}
 	var managementToken []byte
 	for i, reference := range references {
@@ -154,7 +112,7 @@ func runServer(ctx context.Context, getenv func(string) string) error {
 
 	db, err := storage.Open(ctx, databasePath)
 	if err != nil {
-		return err
+		return errors.New("cannot open database.path")
 	}
 	defer db.Close()
 	provider, err := smartcar.NewClient(smartcar.Config{
@@ -172,7 +130,7 @@ func runServer(ctx context.Context, getenv func(string) string) error {
 	}
 	bound, err := server.BindListeners(listeners)
 	if err != nil {
-		return err
+		return errors.New("cannot bind configured listeners or load TLS files")
 	}
 	defer bound.Close()
 	socket, err := operator.ListenOperatorSocket(operator.OperatorSocketConfig{
@@ -181,7 +139,7 @@ func runServer(ctx context.Context, getenv func(string) string) error {
 		Vehicles:   provider,
 	})
 	if err != nil {
-		return err
+		return errors.New("cannot create operator socket")
 	}
 	defer socket.Close()
 

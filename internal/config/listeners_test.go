@@ -26,26 +26,3 @@ func TestNormalizeListenersRejectsAmbiguousTLSAndDuplicateAddresses(t *testing.T
 		}
 	}
 }
-
-func TestLoadListenersParsesIndependentEnvironment(t *testing.T) {
-	env := map[string]string{
-		"SMARTCAR_BROKER_WEBHOOK_PORT":               "8443",
-		"SMARTCAR_BROKER_WEBHOOK_TRUSTED_TERMINATOR": "true",
-		"SMARTCAR_BROKER_API_ADDRESSES":              "127.0.0.1, ::1",
-		"SMARTCAR_BROKER_API_PORT":                   "9443",
-		"SMARTCAR_BROKER_API_TLS_CERT":               "api.crt",
-		"SMARTCAR_BROKER_API_TLS_KEY":                "api.key",
-	}
-	read := func(key string) string { return env[key] }
-	result, err := LoadListeners(read)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Webhook.Port != 8443 || result.API.Port != 9443 || len(result.API.Addresses) != 2 || result.API.Addresses[1] != "::1" {
-		t.Fatalf("unexpected environment configuration: %#v", result)
-	}
-	env["SMARTCAR_BROKER_WEBHOOK_TRUSTED_TERMINATOR"] = "perhaps"
-	if _, err := LoadListeners(read); err == nil {
-		t.Fatal("accepted invalid trusted terminator setting")
-	}
-}

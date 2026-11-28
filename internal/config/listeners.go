@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"strconv"
-	"strings"
 )
 
 // Listener describes one independently configured HTTP interface.
@@ -23,45 +21,6 @@ type Listeners struct {
 	Webhook                     Listener
 	API                         Listener
 	DefaultWebhookAllInterfaces bool
-}
-
-// LoadListeners parses the independently prefixed environment settings.
-func LoadListeners(getenv func(string) string) (Listeners, error) {
-	if getenv == nil {
-		return Listeners{}, errors.New("listener configuration requires an environment reader")
-	}
-	webhook, err := loadListener(getenv, "SMARTCAR_BROKER_WEBHOOK_")
-	if err != nil {
-		return Listeners{}, err
-	}
-	api, err := loadListener(getenv, "SMARTCAR_BROKER_API_")
-	if err != nil {
-		return Listeners{}, err
-	}
-	return NormalizeListeners(webhook, api)
-}
-
-func loadListener(getenv func(string) string, prefix string) (Listener, error) {
-	var listener Listener
-	if raw := getenv(prefix + "ADDRESSES"); raw != "" {
-		for _, address := range strings.Split(raw, ",") {
-			listener.Addresses = append(listener.Addresses, strings.TrimSpace(address))
-		}
-	}
-	port, err := strconv.Atoi(getenv(prefix + "PORT"))
-	if err != nil {
-		return Listener{}, fmt.Errorf("%sPORT must be a valid port number", prefix)
-	}
-	listener.Port = port
-	listener.TLSCertFile = getenv(prefix + "TLS_CERT")
-	listener.TLSKeyFile = getenv(prefix + "TLS_KEY")
-	if raw := getenv(prefix + "TRUSTED_TERMINATOR"); raw != "" {
-		listener.TrustedTerminator, err = strconv.ParseBool(raw)
-		if err != nil {
-			return Listener{}, fmt.Errorf("%sTRUSTED_TERMINATOR must be a boolean", prefix)
-		}
-	}
-	return listener, nil
 }
 
 // NormalizeListeners applies the webhook default and rejects unsafe or

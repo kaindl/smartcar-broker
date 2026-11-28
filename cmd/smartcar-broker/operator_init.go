@@ -15,8 +15,6 @@ import (
 	"smartcar-broker/internal/operator"
 )
 
-const operatorSocketPath = "/run/smartcar-broker/operator.sock"
-
 func runOperatorInit(ctx context.Context, socketPath string, input *os.File, output, diagnostics io.Writer) error {
 	if ctx == nil || input == nil || output == nil || diagnostics == nil || !isTerminal(int(input.Fd())) {
 		return errors.New("operator init requires an interactive terminal")
