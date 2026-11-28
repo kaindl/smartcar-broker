@@ -35,8 +35,8 @@ type Deployment struct {
 type DeploymentListener struct {
 	Addresses         []string `yaml:"addresses"`
 	Port              int      `yaml:"port"`
-	TLSCertFile       string   `yaml:"tls_cert_file"`
-	TLSKeyFile        string   `yaml:"tls_key_file"`
+	TLSCertFile       *string  `yaml:"tls_cert_file"`
+	TLSKeyFile        *string  `yaml:"tls_key_file"`
 	TrustedTerminator bool     `yaml:"trusted_terminator"`
 }
 
