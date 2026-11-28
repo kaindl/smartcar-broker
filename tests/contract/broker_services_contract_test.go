@@ -112,6 +112,86 @@ func TestConnectionAndVehicleRegistrationGeneration(t *testing.T) {
 	}
 }
 
+func TestUnregisterDurablyCleansCacheAndAllowsReregistration(t *testing.T) {
+	ctx := context.Background()
+	db := openBrokerContractStore(t, filepath.Join(t.TempDir(), "unregister-cleanup.db"))
+	connection := activeConnection(t)
+	if err := domain.SaveConnection(ctx, db, connection); err != nil {
+		t.Fatal(err)
+	}
+	vehicleID, err := domain.ParseVehicleID("vehicle-cleanup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := domain.RegisterVehicle(ctx, db, connection.ID, vehicleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := domain.UnregisterVehicle(ctx, db, vehicleID); err != nil {
+		t.Fatal(err)
+	}
+
+	var registered int
+	var cleanupState string
+	if err := db.QueryRowContext(ctx, `
+		SELECT registered, cleanup_state FROM managed_vehicles WHERE provider_vehicle_id = ?
+	`, vehicleID.String()).Scan(&registered, &cleanupState); err != nil {
+		t.Fatalf("read durable unregister state: %v", err)
+	}
+	if registered != 0 || cleanupState != "none" {
+		t.Fatalf("unregister state = registered %d, cleanup %q; want unregistered with successful cleanup", registered, cleanupState)
+	}
+	if _, err := domain.RegisterVehicle(ctx, db, connection.ID, vehicleID); err != nil {
+		t.Fatalf("re-register after successful cleanup: %v", err)
+	}
+}
+
+func TestUnregisterCleanupFailureRemainsDurableAndBlocksReregistration(t *testing.T) {
+	ctx := context.Background()
+	db := openBrokerContractStore(t, filepath.Join(t.TempDir(), "unregister-cleanup-failure.db"))
+	connection := activeConnection(t)
+	if err := domain.SaveConnection(ctx, db, connection); err != nil {
+		t.Fatal(err)
+	}
+	vehicleID, err := domain.ParseVehicleID("vehicle-cleanup-failure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := domain.RegisterVehicle(ctx, db, connection.ID, vehicleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO signal_projections (
+			vehicle_id, signal_code, validated_value, unit, broker_observed_time, source
+		) VALUES (?, 'test-signal', '1', 'unit', 1, 'webhook')
+	`, vehicleID.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		CREATE TRIGGER reject_cleanup_projection
+		BEFORE DELETE ON signal_projections
+		BEGIN SELECT RAISE(ABORT, 'injected cleanup failure'); END
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := domain.UnregisterVehicle(ctx, db, vehicleID); err == nil {
+		t.Fatal("unregister reported success after cache cleanup failed")
+	}
+
+	var registered int
+	var cleanupState string
+	if err := db.QueryRowContext(ctx, `
+		SELECT registered, cleanup_state FROM managed_vehicles WHERE provider_vehicle_id = ?
+	`, vehicleID.String()).Scan(&registered, &cleanupState); err != nil {
+		t.Fatalf("read state after cleanup failure: %v", err)
+	}
+	if registered != 0 || cleanupState != "failed" {
+		t.Fatalf("cleanup failure state = registered %d, cleanup %q; want unregistered/failed", registered, cleanupState)
+	}
+	if _, err := domain.RegisterVehicle(ctx, db, connection.ID, vehicleID); err == nil {
+		t.Fatal("vehicle with failed cleanup was re-registered")
+	}
+}
+
 func TestAppTokenLifecycleReturnsSecretOnlyOnce(t *testing.T) {
 	ctx := context.Background()
 	db := openBrokerContractStore(t, filepath.Join(t.TempDir(), "tokens.db"))

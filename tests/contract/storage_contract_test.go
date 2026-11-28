@@ -95,6 +95,40 @@ func TestStorePersistsAcrossReopen(t *testing.T) {
 	}
 }
 
+func TestMigrationAddsDurableCleanupStateAndIndependentEventDeduplication(t *testing.T) {
+	db := openTestStore(t, filepath.Join(t.TempDir(), "cleanup-schema.db"))
+
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 2 {
+		t.Fatalf("schema version = %d, want 2 with cleanup migration", version)
+	}
+
+	for _, column := range []string{"cleanup_state", "cleanup_failure", "cleanup_attempted_at"} {
+		var count int
+		if err := db.QueryRow(`
+			SELECT count(*) FROM pragma_table_info('managed_vehicles') WHERE name = ?
+		`, column).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Errorf("managed_vehicles is missing %q cleanup column", column)
+		}
+	}
+
+	var markerTable int
+	if err := db.QueryRow(`
+		SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'event_deduplication'
+	`).Scan(&markerTable); err != nil {
+		t.Fatal(err)
+	}
+	if markerTable != 1 {
+		t.Fatal("migration did not create an event-ID deduplication table independent of payload records")
+	}
+}
+
 func TestForeignKeysRejectOrphanManagedVehicle(t *testing.T) {
 	db := openTestStore(t, filepath.Join(t.TempDir(), "foreign-keys.db"))
 

@@ -441,3 +441,51 @@ func TestUnregisterWinsAgainstNotificationAlreadyInFlight(t *testing.T) {
 		t.Fatalf("unregistered vehicle has %d visible raw snapshots, want zero", snapshots)
 	}
 }
+
+func TestUnregisterDeletesPayloadCacheAndRetainsDeduplicationMarker(t *testing.T) {
+	ctx := context.Background()
+	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "unregister-deletes-cache.db"))
+	initializeRegisteredIntegrationVehicle(t, db)
+	eventID := "event-retained-after-unregister"
+	if response := sendIntegrationWebhook(handlerWithDB(db), integrationEvent(eventID, 1, "cleanup-me")); response.Code != http.StatusOK {
+		t.Fatalf("webhook delivery returned %d: %s", response.Code, response.Body.String())
+	}
+
+	vehicleID, err := broker.ParseVehicleID("vehicle-integration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := broker.UnregisterVehicle(ctx, db, vehicleID); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"notifications", "raw_snapshots", "signal_projections"} {
+		var count int
+		query := "SELECT count(*) FROM " + table + " WHERE vehicle_id = ?"
+		if err := db.QueryRowContext(ctx, query, vehicleID.String()).Scan(&count); err != nil {
+			t.Fatalf("count %s after unregister: %v", table, err)
+		}
+		if count != 0 {
+			t.Errorf("%s retained %d records after successful unregister", table, count)
+		}
+	}
+	var markerCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT count(*) FROM event_deduplication WHERE event_id = ?
+	`, eventID).Scan(&markerCount); err != nil {
+		t.Fatalf("read retained event marker: %v", err)
+	}
+	if markerCount != 1 {
+		t.Fatalf("deduplication markers after unregister = %d, want 1", markerCount)
+	}
+
+	var registered int
+	var cleanupState string
+	if err := db.QueryRowContext(ctx, `
+		SELECT registered, cleanup_state FROM managed_vehicles WHERE provider_vehicle_id = ?
+	`, vehicleID.String()).Scan(&registered, &cleanupState); err != nil {
+		t.Fatal(err)
+	}
+	if registered != 0 || cleanupState != "none" {
+		t.Fatalf("successful cleanup state = registered %d cleanup %q, want 0/none", registered, cleanupState)
+	}
+}
