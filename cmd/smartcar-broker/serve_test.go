@@ -229,6 +229,31 @@ func TestRunServerSeparatesRoutesAndShutsDown(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	dbPath := filepath.Join(dir, "broker.db")
+	db, err := storage.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE startup_refresh_configuration SET freshness_threshold_seconds = 900 WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO connections (id, state, application_id_reference, client_secret_reference, management_token_reference, redirect_uri)
+		VALUES ('primary', 'incomplete', 'file:/original-app', 'file:/original-secret', 'file:/original-token', 'https://old.example/ui/connect/callback')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO managed_vehicles (provider_vehicle_id, connection_id, registered) VALUES ('preserved', 'primary', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO app_tokens (id, label, created_at, secret_hash) VALUES ('existing-token', 'existing', 1, zeroblob(32))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO signal_projections (vehicle_id, signal_code, validated_value, broker_observed_time, source)
+		VALUES ('preserved', 'test-signal', '50', 1, 'webhook')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("SMARTCAR_BROKER_WEBHOOK_PORT", "1")
 	t.Setenv("SMARTCAR_BROKER_API_PORT", "1")
 	t.Setenv("SMARTCAR_BROKER_SOCKET", filepath.Join(dir, "wrong.sock"))
@@ -267,6 +292,14 @@ func TestRunServerSeparatesRoutesAndShutsDown(t *testing.T) {
 	if response.StatusCode != http.StatusNotFound {
 		t.Fatalf("public interface exposed API: %d", response.StatusCode)
 	}
+	status, err := sendCLIRequest(ctx, socketPath, cliRequest{Operation: "status"})
+	if err != nil || !status.OK || status.Status == nil || status.Status.FreshnessThresholdSeconds != 900 {
+		t.Fatalf("preexisting threshold not exposed on selected socket: %+v %v", status, err)
+	}
+	update, err := sendCLIRequest(ctx, socketPath, cliRequest{Operation: "settings.set", FreshnessThresholdSeconds: 1200})
+	if err != nil || !update.OK {
+		t.Fatalf("updating threshold through selected socket failed: %+v %v", update, err)
+	}
 	cancel()
 	select {
 	case err := <-done:
@@ -275,5 +308,63 @@ func TestRunServerSeparatesRoutesAndShutsDown(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("daemon did not shut down")
+	}
+	restart, stopRestart := context.WithCancel(context.Background())
+	defer stopRestart()
+	restarted := make(chan error, 1)
+	go func() { restarted <- runCommand(restart, []string{"--config", configPath, "serve"}) }()
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		status, err = sendCLIRequest(restart, socketPath, cliRequest{Operation: "status"})
+		if err == nil {
+			break
+		}
+		select {
+		case err := <-restarted:
+			t.Fatalf("daemon stopped during restart: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("daemon restart did not become ready: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !status.OK || status.Status == nil || status.Status.FreshnessThresholdSeconds != 1200 {
+		t.Fatalf("updated threshold not preserved after restart: %+v", status)
+	}
+	stopRestart()
+	select {
+	case err := <-restarted:
+		if err != nil {
+			t.Fatalf("daemon restart shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("restarted daemon did not shut down")
+	}
+	db, err = storage.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var app, secret, token, redirect string
+	if err := db.QueryRow(`SELECT application_id_reference, client_secret_reference, management_token_reference, redirect_uri FROM connections WHERE id = 'primary'`).Scan(&app, &secret, &token, &redirect); err != nil {
+		t.Fatal(err)
+	}
+	if app != "file:/original-app" || secret != "file:/original-secret" || token != "file:/original-token" || redirect != "https://old.example/ui/connect/callback" {
+		t.Fatal("config loading replaced existing connection references")
+	}
+	var vehicles int
+	if err := db.QueryRow(`SELECT count(*) FROM managed_vehicles WHERE provider_vehicle_id = 'preserved'`).Scan(&vehicles); err != nil || vehicles != 1 {
+		t.Fatalf("managed vehicle not preserved: %d, %v", vehicles, err)
+	}
+	var tokenCount, projectionCount int
+	if err := db.QueryRow(`SELECT count(*) FROM app_tokens WHERE id = 'existing-token'`).Scan(&tokenCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM signal_projections WHERE vehicle_id = 'preserved' AND validated_value = '50'`).Scan(&projectionCount); err != nil {
+		t.Fatal(err)
+	}
+	if tokenCount != 1 || projectionCount != 1 {
+		t.Fatalf("token or cached observation not preserved: %d, %d", tokenCount, projectionCount)
 	}
 }

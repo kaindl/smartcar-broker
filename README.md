@@ -14,8 +14,9 @@ and operator UI.
 
 > **Configuration migration:** Daemon and local commands now read YAML rather
 > than `SMARTCAR_BROKER_*` environment variables. Migration validation remains
-> in progress; the daemon fixture uses YAML even with conflicting legacy
-> environment variables. See the [task breakdown](specs/002-deployment-config/tasks.md).
+> in progress; isolated daemon tests cover conflicting legacy environment
+> variables and database state across restart. See the
+> [task breakdown](specs/002-deployment-config/tasks.md).
 
 ## Features
 
