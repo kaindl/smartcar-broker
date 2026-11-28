@@ -83,6 +83,26 @@ func sendOperatorSocketRequest(t *testing.T, path string, request map[string]any
 	return response
 }
 
+func readOperatorSocketRejection(t *testing.T, path string) map[string]any {
+	t.Helper()
+	connection, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if err := connection.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var response map[string]any
+	if err := json.NewDecoder(connection).Decode(&response); err != nil {
+		t.Fatalf("read early authorization rejection: %v", err)
+	}
+	if response["ok"] == true || response["error"] != "operator command requires an authorized OS user or group" {
+		t.Fatalf("expected authorization rejection before any request: %#v", response)
+	}
+	return response
+}
+
 func TestDirectSocketStatusMatchesAuthenticatedUI(t *testing.T) {
 	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "socket-ui-parity.db"))
 	initializeRegisteredIntegrationVehicle(t, db)
@@ -197,7 +217,7 @@ func TestSocketAuthorizesKernelPeerBeforeDispatch(t *testing.T) {
 	denied := errors.New("operator identity not authorized")
 	recorder := integrationPeerRecorder{peer: make(chan operator.ConsolePeer, 1), deny: denied}
 	path := startOperatorIntegrationSocket(t, db, recorder)
-	response := sendOperatorSocketRequest(t, path, map[string]any{"operation": "status"})
+	response := readOperatorSocketRejection(t, path)
 	if response["ok"] == true {
 		t.Fatalf("socket dispatched an unauthorised request: %#v", response)
 	}
@@ -270,7 +290,7 @@ func TestLinuxOperatorSocketAllowsBootstrap(t *testing.T) {
 func TestLinuxOperatorSocketDeniesUnauthorizedPeer(t *testing.T) {
 	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "socket-unauthorized.db"))
 	path := startOperatorIntegrationSocket(t, db, operator.LinuxOperatorAuthorizer{OwnerUID: ^uint32(0), GroupID: ^uint32(0)})
-	response := sendOperatorSocketRequest(t, path, map[string]any{"operation": "status"})
+	response := readOperatorSocketRejection(t, path)
 	if response["ok"] == true {
 		t.Fatal("unauthorized peer was allowed to run an operator command")
 	}

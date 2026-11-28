@@ -199,7 +199,8 @@ also accepted.
 The CLI validates the entire YAML structure but only the socket's semantics;
 it does not open provider credential files, TLS files or the database.
 Socket authorization still uses the connecting process's kernel-provided user
-and group credentials, including for CLI commands run over SSH.
+and group credentials, including for CLI commands run over SSH; unauthorized
+peers are rejected before requests are read.
 
 ```sh
 ./bin/smartcar-broker status
