@@ -1,0 +1,19 @@
+webhook:
+  port: 8443
+  tls_cert_file: /etc/smartcar-broker/tls/webhook.crt
+  tls_key_file: /etc/smartcar-broker/tls/webhook.key
+api:
+  addresses: ["192.168.10.20"]
+  port: 8444
+  tls_cert_file: /etc/smartcar-broker/tls/api.crt
+  tls_key_file: /etc/smartcar-broker/tls/api.key
+database:
+  path: /var/lib/smartcar-broker/broker.db
+operator:
+  socket_path: /run/smartcar-broker/operator.sock
+  group_id: 2001
+provider:
+  application_id_file: /etc/smartcar-broker/secrets/application-id
+  client_secret_file: /etc/smartcar-broker/secrets/client-secret
+  management_token_file: /etc/smartcar-broker/secrets/management-token
+  redirect_uri: https://broker.example.net/ui/connect/callback

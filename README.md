@@ -12,18 +12,6 @@ and operator UI.
 > environment acceptance are still outstanding. Treat the project as under
 > active validation, not as production-certified software.
 
-> **Configuration migration:** Daemon and local commands now read YAML rather
-> than `SMARTCAR_BROKER_*` environment variables. Migration validation remains
-> in progress; isolated daemon tests cover all conflicting legacy environment
-> variables, database state across process restarts, CLI selection and safe
-> failure cases. The expanded contract suite also rejects the pre-migration
-> executable. Listener, database, operator and provider YAML field mappings
-> are covered. The Go tests, race tests, build and vulnerability scan pass with
-> Go 1.26.11. Default-path startup still needs an isolated environment; the
-> available namespace sandbox could not be created. See the
-> [validation quickstart](specs/002-deployment-config/quickstart.md)
-> and [task breakdown](specs/002-deployment-config/tasks.md) for remaining checks.
-
 ## Features
 
 - Accepts and validates Smartcar webhook notifications and stores the original
@@ -89,14 +77,14 @@ network. The service fails startup if any configured address cannot be bound.
 Each listener must use either its own certificate/key pair or an explicitly
 trusted HTTPS terminator:
 
-| Purpose | YAML settings |
-|---|---|
-| Webhook listener | `webhook.port` and optional `webhook.addresses`; TLS settings below |
-| Private API/UI listener | `api.port` and `api.addresses`; TLS settings below |
-| Persistent database | `database.path` (required path) |
-| Local operator socket | `operator.socket_path` (optional; defaults to `/run/smartcar-broker/operator.sock`) and `operator.group_id` (optional numeric group ID; defaults to the process group) |
-| Smartcar provider | `provider.application_id_file`, `provider.client_secret_file`, and `provider.management_token_file` (required absolute paths to protected files) |
-| Smartcar Connect callback | `provider.redirect_uri` (required registered HTTPS URL with path `/ui/connect/callback` and no query or fragment) |
+| Purpose                   | YAML settings                                                                                                                                                          |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Webhook listener          | `webhook.port` and optional `webhook.addresses`; TLS settings below                                                                                                    |
+| Private API/UI listener   | `api.port` and `api.addresses`; TLS settings below                                                                                                                     |
+| Persistent database       | `database.path` (required path)                                                                                                                                        |
+| Local operator socket     | `operator.socket_path` (optional; defaults to `/run/smartcar-broker/operator.sock`) and `operator.group_id` (optional numeric group ID; defaults to the process group) |
+| Smartcar provider         | `provider.application_id_file`, `provider.client_secret_file`, and `provider.management_token_file` (required absolute paths to protected files)                       |
+| Smartcar Connect callback | `provider.redirect_uri` (required registered HTTPS URL with path `/ui/connect/callback` and no query or fragment)                                                      |
 
 Secret files must be regular files owned by the broker user, inaccessible to
 group and other users, not symbolic links, and contain one non-empty line of at
