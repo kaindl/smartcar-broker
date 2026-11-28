@@ -77,5 +77,8 @@ func runCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("configuration %s: %w", strconv.QuoteToASCII(path), err)
 	}
-	return runCLI(ctx, args, socket, os.Stdin, os.Stdout, os.Stderr)
+	if err := runCLI(ctx, args, socket, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		return fmt.Errorf("configuration %s: %w", strconv.QuoteToASCII(path), err)
+	}
+	return nil
 }

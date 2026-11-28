@@ -153,6 +153,13 @@ func TestDeploymentConfigContract(t *testing.T) {
 			t.Fatalf("connect did not return UI diagnostic: %v: %s", err, out)
 		}
 	})
+	t.Run("socket failures identify config without exposing socket value", func(t *testing.T) {
+		socketPath := filepath.Join(dir, "secret-sentinel.sock")
+		out, err := run(fmt.Sprintf("operator: {socket_path: %q}\n", socketPath), []string{"--config", configPath, "status"})
+		if err == nil || !strings.Contains(out, configPath) || strings.Contains(out, "secret-sentinel") {
+			t.Fatalf("socket failure was not safely diagnosed: %v: %s", err, out)
+		}
+	})
 	t.Run("invalid config never connects", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "operator.sock")
 		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
