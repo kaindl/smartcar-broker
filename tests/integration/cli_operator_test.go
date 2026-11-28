@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"smartcar-broker/internal/broker"
 	"smartcar-broker/internal/operator"
 )
 
@@ -90,6 +91,7 @@ func TestDirectSocketStatusMatchesAuthenticatedUI(t *testing.T) {
 	if err := operator.InitializePassword(ctx, db, password, password, operator.ConsolePeer{}, authorizer); err != nil {
 		t.Fatal(err)
 	}
+
 	now := time.Date(2026, 11, 26, 0, 10, 0, 0, time.UTC)
 	session, err := operator.Login(ctx, db, password, now)
 	if err != nil {
@@ -126,6 +128,58 @@ func TestDirectSocketStatusMatchesAuthenticatedUI(t *testing.T) {
 	vehicle, ok := vehicles[0].(map[string]any)
 	if !ok || vehicle["id"] != "vehicle-integration" || vehicle["registered"] != true {
 		t.Fatalf("socket vehicle state does not match UI: %#v", vehicles[0])
+	}
+}
+
+func TestSocketCleanupRetryReportsFailedAndSuccessfulOutcomes(t *testing.T) {
+	ctx := context.Background()
+	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "socket-cleanup-retry.db"))
+	initializeRegisteredIntegrationVehicle(t, db)
+	vehicleID, _ := broker.ParseVehicleID("vehicle-integration")
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO signal_projections (
+			vehicle_id, signal_code, validated_value, unit, broker_observed_time, source
+		) VALUES (?, 'test-signal', '1', 'unit', 1, 'webhook')
+	`, vehicleID.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		CREATE TRIGGER reject_cleanup_projection
+		BEFORE DELETE ON signal_projections
+		BEGIN SELECT RAISE(ABORT, 'injected cleanup failure'); END
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := broker.UnregisterVehicle(ctx, db, vehicleID); err == nil {
+		t.Fatal("expected injected cleanup failure")
+	}
+	path := startOperatorIntegrationSocket(t, db, operator.LinuxOperatorAuthorizer{
+		OwnerUID: uint32(os.Geteuid()), GroupID: uint32(os.Getgid()),
+	})
+	failed := sendOperatorSocketRequest(t, path, map[string]any{
+		"operation": "vehicles.cleanup", "vehicleId": vehicleID.String(),
+	})
+	if failed["ok"] != false || failed["error"] != "storage_unavailable" {
+		t.Fatalf("socket did not report sanitized cleanup failure: %#v", failed)
+	}
+	if _, err := db.ExecContext(ctx, `DROP TRIGGER reject_cleanup_projection`); err != nil {
+		t.Fatal(err)
+	}
+	succeeded := sendOperatorSocketRequest(t, path, map[string]any{
+		"operation": "vehicles.cleanup", "vehicleId": vehicleID.String(),
+	})
+	if succeeded["ok"] != true || succeeded["message"] != "vehicle cleanup completed" {
+		t.Fatalf("socket did not report successful cleanup: %#v", succeeded)
+	}
+	var registered int
+	var state string
+	if err := db.QueryRowContext(ctx, `
+		SELECT registered, cleanup_state FROM managed_vehicles WHERE provider_vehicle_id = ?
+	`, vehicleID.String()).Scan(&registered, &state); err != nil {
+		t.Fatal(err)
+	}
+	if registered != 0 || state != "none" {
+		t.Fatalf("socket cleanup re-registered or left state: registered %d, cleanup %q", registered, state)
 	}
 }
 

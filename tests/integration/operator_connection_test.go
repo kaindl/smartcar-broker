@@ -505,3 +505,156 @@ func TestUnregisterDeletesPayloadCacheAndRetainsDeduplicationMarker(t *testing.T
 		t.Fatalf("payload count after restart = %d, error %v; want 0", markerCount, err)
 	}
 }
+
+type cleanupRetryProvider struct {
+	listCalls  int
+	fetchCalls int
+}
+
+func (p *cleanupRetryProvider) ListVehicles(context.Context, string) ([]smartcar.Vehicle, error) {
+	p.listCalls++
+	return nil, nil
+}
+
+func (p *cleanupRetryProvider) FetchSignals(context.Context, string, string) ([]broker.SignalProjection, error) {
+	p.fetchCalls++
+	return nil, errors.New("cleanup must not request vehicle signals")
+}
+
+func TestCleanupRetryThroughUIReportsFailureAndSuccessWithoutPolling(t *testing.T) {
+	ctx := context.Background()
+	db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "ui-cleanup-retry.db"))
+	initializeRegisteredIntegrationVehicle(t, db)
+	vehicleID, _ := broker.ParseVehicleID("vehicle-integration")
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO signal_projections (
+			vehicle_id, signal_code, validated_value, unit, broker_observed_time, source
+		) VALUES (?, 'test-signal', '1', 'unit', 1, 'webhook')
+	`, vehicleID.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		CREATE TRIGGER reject_cleanup_projection
+		BEFORE DELETE ON signal_projections
+		BEGIN SELECT RAISE(ABORT, 'injected cleanup failure'); END
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := broker.UnregisterVehicle(ctx, db, vehicleID); err == nil {
+		t.Fatal("expected injected cleanup failure")
+	}
+
+	password := []byte("integration operator password")
+	if err := operator.InitializePassword(ctx, db, password, password, operator.ConsolePeer{}, integrationConsoleAuthorizer{}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	login, err := operator.Login(ctx, db, password, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &cleanupRetryProvider{}
+	ui := operator.NewUIRoutes(operator.UIConfig{DB: db, Vehicles: provider, Now: func() time.Time { return now }})
+	postCleanup := func() *httptest.ResponseRecorder {
+		t.Helper()
+		form := url.Values{"csrf": {login.CSRFToken}, "vehicleId": {vehicleID.String()}}
+		request := httptest.NewRequest(http.MethodPost, "/ui/vehicles/cleanup", strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.AddCookie(&http.Cookie{Name: "broker_session", Value: login.SessionID})
+		response := httptest.NewRecorder()
+		ui.ServeHTTP(response, request)
+		return response
+	}
+	failed := postCleanup()
+	if failed.Code != http.StatusSeeOther || failed.Header().Get("Location") != "/ui?vehicle=cleanup-failed" {
+		t.Fatalf("failed cleanup outcome = %d, %q", failed.Code, failed.Header().Get("Location"))
+	}
+	var registered int
+	var state string
+	if err := db.QueryRowContext(ctx, `
+		SELECT registered, cleanup_state FROM managed_vehicles WHERE provider_vehicle_id = ?
+	`, vehicleID.String()).Scan(&registered, &state); err != nil {
+		t.Fatal(err)
+	}
+	if registered != 0 || state != "failed" {
+		t.Fatalf("failed cleanup state = registered %d, cleanup %q; want 0/failed", registered, state)
+	}
+
+	if _, err := db.ExecContext(ctx, `DROP TRIGGER reject_cleanup_projection`); err != nil {
+		t.Fatal(err)
+	}
+	succeeded := postCleanup()
+	if succeeded.Code != http.StatusSeeOther || succeeded.Header().Get("Location") != "/ui?vehicle=cleanup-complete" {
+		t.Fatalf("successful cleanup outcome = %d, %q", succeeded.Code, succeeded.Header().Get("Location"))
+	}
+	if err := db.QueryRowContext(ctx, `
+		SELECT registered, cleanup_state FROM managed_vehicles WHERE provider_vehicle_id = ?
+	`, vehicleID.String()).Scan(&registered, &state); err != nil {
+		t.Fatal(err)
+	}
+	if registered != 0 || state != "none" {
+		t.Fatalf("successful cleanup re-registered or retained state: registered %d, cleanup %q", registered, state)
+	}
+	if provider.fetchCalls != 0 || provider.listCalls != 0 {
+		t.Fatalf("cleanup called provider APIs: telemetry=%d metadata=%d", provider.fetchCalls, provider.listCalls)
+	}
+}
+
+func TestStartupRetriesFailedCleanupBeforeAnyVehiclePolling(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "startup-cleanup-retry.db")
+	db := openWebhookIntegrationDB(t, path)
+	initializeRegisteredIntegrationVehicle(t, db)
+	vehicleID, _ := broker.ParseVehicleID("vehicle-integration")
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO signal_projections (
+			vehicle_id, signal_code, validated_value, unit, broker_observed_time, source
+		) VALUES (?, 'test-signal', '1', 'unit', 1, 'webhook')
+	`, vehicleID.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		CREATE TRIGGER reject_cleanup_projection
+		BEFORE DELETE ON signal_projections
+		BEGIN SELECT RAISE(ABORT, 'injected cleanup failure'); END
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := broker.UnregisterVehicle(ctx, db, vehicleID); err == nil {
+		t.Fatal("expected injected cleanup failure")
+	}
+	if _, err := db.ExecContext(ctx, `DROP TRIGGER reject_cleanup_projection`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = openWebhookIntegrationDB(t, path)
+	provider := &cleanupRetryProvider{}
+	runner, err := startup.NewRunner(startup.Config{DB: db, Provider: provider})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("startup cleanup retry failed: %v", err)
+	}
+	var registered int
+	var state string
+	if err := db.QueryRowContext(ctx, `
+		SELECT registered, cleanup_state FROM managed_vehicles WHERE provider_vehicle_id = ?
+	`, vehicleID.String()).Scan(&registered, &state); err != nil {
+		t.Fatal(err)
+	}
+	if registered != 0 || state != "none" {
+		t.Fatalf("startup cleanup result = registered %d, cleanup %q; want 0/none", registered, state)
+	}
+	var remaining int
+	if err := db.QueryRowContext(ctx, `
+		SELECT count(*) FROM signal_projections WHERE vehicle_id = ?
+	`, vehicleID.String()).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("startup left %d cached projections, error %v", remaining, err)
+	}
+	if provider.fetchCalls != 0 {
+		t.Fatalf("startup cleanup fetched telemetry %d times", provider.fetchCalls)
+	}
+}

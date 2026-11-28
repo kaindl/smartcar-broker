@@ -49,6 +49,9 @@ func (s fakeCLISocket) serve(response map[string]any) {
 				switch request["operation"] {
 				case "vehicles.unregister":
 					reply["vehicles"] = []map[string]any{{"id": request["vehicleId"], "registered": false}}
+				case "vehicles.cleanup":
+					reply["message"] = "vehicle cleanup completed"
+					reply["vehicles"] = []map[string]any{{"id": request["vehicleId"], "registered": false}}
 				case "tokens.revoke":
 					reply["message"] = "application token revoked"
 				case "settings.set":
@@ -114,6 +117,17 @@ func TestCLIStatusVehicleTokenAndSettingsCommands(t *testing.T) {
 				t.Error("token listing revealed a one-time application-token secret")
 			}
 		})
+	}
+}
+
+func TestCLIVehicleCleanupRetryCommand(t *testing.T) {
+	socket := newFakeCLISocket(t, map[string]any{"ok": true})
+	stdout, stderr, err := runCLIContract(t, socket, "vehicles", "cleanup", "vehicle-1")
+	if err != nil {
+		t.Fatalf("CLI cleanup retry failed: %v; stderr=%q", err, stderr)
+	}
+	if !strings.Contains(strings.ToLower(stdout+stderr), "cleanup") {
+		t.Fatalf("CLI cleanup retry omitted its outcome: stdout=%q stderr=%q", stdout, stderr)
 	}
 }
 

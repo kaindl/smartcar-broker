@@ -2,6 +2,7 @@ package contract_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 
 type operatorConnectionHTTPContract struct {
 	handler http.Handler
+	db      *sql.DB
 	session string
 	csrf    string
 }
@@ -80,7 +82,7 @@ func newOperatorConnectionHTTPContract(t *testing.T) operatorConnectionHTTPContr
 	handler := operator.NewUIRoutes(operator.UIConfig{
 		DB: db, Connect: connectService, Vehicles: operatorContractConnectProvider{}, Now: func() time.Time { return now },
 	})
-	return operatorConnectionHTTPContract{handler: handler, session: session.SessionID, csrf: session.CSRFToken}
+	return operatorConnectionHTTPContract{handler: handler, db: db, session: session.SessionID, csrf: session.CSRFToken}
 }
 
 func (c operatorConnectionHTTPContract) request(method, path, cookie, csrf string, values url.Values) *httptest.ResponseRecorder {
@@ -183,6 +185,29 @@ func TestAuthenticatedConnectStartAndCallbackContract(t *testing.T) {
 	failedDashboard := contract.request(http.MethodGet, "/ui?vehicle=error", contract.session, "", nil)
 	if !strings.Contains(failedDashboard.Body.String(), "Vehicle management failed: provider_invalid_data") {
 		t.Fatalf("unregistered provider vehicle failure was not sanitized: %s", failedDashboard.Body.String())
+	}
+}
+
+func TestVehicleCleanupRetryRouteRequiresAuthenticationAndCSRF(t *testing.T) {
+	contract := newOperatorConnectionHTTPContract(t)
+	for _, test := range []struct {
+		name   string
+		cookie string
+		csrf   string
+		want   int
+	}{
+		{name: "unauthenticated", want: http.StatusUnauthorized},
+		{name: "missing csrf", cookie: contract.session, want: http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := contract.request(
+				http.MethodPost, "/ui/vehicles/cleanup", test.cookie, test.csrf,
+				url.Values{"vehicleId": {"vehicle-1"}},
+			)
+			if response.Code != test.want {
+				t.Fatalf("cleanup retry returned %d, want %d", response.Code, test.want)
+			}
+		})
 	}
 }
 
