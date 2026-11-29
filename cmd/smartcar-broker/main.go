@@ -31,6 +31,30 @@ func main() {
 	}
 }
 
+const usage = `Usage: smartcar-broker [--config PATH | --config=PATH] COMMAND
+       smartcar-broker [--config PATH | --config=PATH] --help
+
+Options:
+  --config PATH  Select the deployment configuration file.
+                 Default: /etc/smartcar-broker/config.yaml
+  --help         Show this help without loading configuration.
+
+Commands:
+  serve                          Start the broker service.
+  status                         Show connection and freshness status.
+  operator init                  Initialize the operator account.
+  vehicles list                  List vehicles.
+  vehicles register ID           Register a vehicle.
+  vehicles unregister ID         Unregister a vehicle.
+  vehicles cleanup ID            Retry vehicle cleanup.
+  tokens list                    List application tokens.
+  tokens create --label LABEL    Create an application token.
+  tokens revoke ID               Revoke an application token.
+  settings set --freshness SECONDS  Set the freshness threshold.
+
+Smartcar Connect is available in the operator UI.
+`
+
 func runCommand(ctx context.Context, args []string) error {
 	path := config.DefaultConfigPath
 	if len(args) > 0 && args[0] == "--config" {
@@ -48,6 +72,10 @@ func runCommand(ctx context.Context, args []string) error {
 		if arg == "--config" || strings.HasPrefix(arg, "--config=") {
 			return fmt.Errorf("invalid or misplaced --config option")
 		}
+	}
+	if len(args) == 1 && args[0] == "--help" {
+		_, err := fmt.Fprint(os.Stdout, usage)
+		return err
 	}
 	if len(args) == 1 && args[0] == "connect" {
 		return runCLI(ctx, args, "", os.Stdin, os.Stdout, os.Stderr)

@@ -63,6 +63,8 @@ go build -o ./bin/smartcar-broker ./cmd/smartcar-broker
 
 The binary provides the daemon and local CLI. The service is started with
 `serve`; operator commands connect to its local Unix socket.
+Run `./bin/smartcar-broker --help` for the available commands and configuration
+option; help does not require a configuration file or a running service.
 The YAML parser is a direct dependency with MIT and Apache-2.0 components;
 see the [dependency review](specs/002-deployment-config/research.md) for
 redistribution notices.

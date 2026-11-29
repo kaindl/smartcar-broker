@@ -36,6 +36,28 @@ func TestDeploymentConfigContract(t *testing.T) {
 		return string(out), err
 	}
 	valid := fmt.Sprintf("operator:\n  socket_path: %q\n", socket)
+	t.Run("help describes commands without loading configuration", func(t *testing.T) {
+		missing := filepath.Join(dir, "help-missing.yaml")
+		for _, args := range [][]string{{"--help"}, {"--config", missing, "--help"}, {"--config=" + missing, "--help"}} {
+			cmd := exec.Command(binary, args...)
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			output, err := cmd.Output()
+			if err != nil || stderr.Len() != 0 {
+				t.Fatalf("help %v failed: %v: %s", args, err, stderr.String())
+			}
+			for _, text := range []string{
+				"Usage:", "--help", "--config", "/etc/smartcar-broker/config.yaml",
+				"serve", "status", "operator init", "vehicles list", "vehicles register",
+				"vehicles unregister", "vehicles cleanup", "tokens list", "tokens create --label",
+				"tokens revoke", "settings set --freshness", "operator UI",
+			} {
+				if !strings.Contains(string(output), text) {
+					t.Errorf("help %v does not describe %q", args, text)
+				}
+			}
+		}
+	})
 	for _, args := range [][]string{
 		{"--config", configPath, "status"},
 		{"--config=" + configPath, "status"},

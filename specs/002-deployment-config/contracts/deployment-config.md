@@ -5,6 +5,7 @@ See [quickstart](../quickstart.md) for validation status and [data model](../dat
 ## Command grammar
 
 ```text
+smartcar-broker [--config PATH | --config=PATH] --help
 smartcar-broker [--config PATH | --config=PATH] serve
 smartcar-broker [--config PATH | --config=PATH] status
 smartcar-broker [--config PATH | --config=PATH] operator init
@@ -13,7 +14,7 @@ smartcar-broker [--config PATH | --config=PATH] tokens {list|create --label LABE
 smartcar-broker [--config PATH | --config=PATH] settings set --freshness SECONDS
 ```
 
-The global option appears **only before the command**, at most once. `PATH` is non-empty; for the separated form a following option is not a path. Missing, empty, repeated or misplaced `--config` is an argument error. Existing command-specific grammar otherwise stays unchanged. `connect` remains an unsupported UI-only diagnostic and does not load a config or connect. Invalid commands and argument errors fail before loading/connecting; valid socket commands and `serve` load exactly the selected path. With no option the path is `/etc/smartcar-broker/config.yaml`. Relative selected paths resolve against the invoking process's working directory. Failure never tries another file or environment.
+The global option appears **only before the command**, at most once. `PATH` is non-empty; for the separated form a following option is not a path. Missing, empty, repeated or misplaced `--config` is an argument error. `--help` prints usage to standard output and exits successfully without loading a config or connecting. Existing command-specific grammar otherwise stays unchanged. `connect` remains an unsupported UI-only diagnostic and does not load a config or connect. Invalid commands and argument errors fail before loading/connecting; valid socket commands and `serve` load exactly the selected path. With no option the path is `/etc/smartcar-broker/config.yaml`. Relative selected paths resolve against the invoking process's working directory. Failure never tries another file or environment.
 
 ## YAML schema
 
