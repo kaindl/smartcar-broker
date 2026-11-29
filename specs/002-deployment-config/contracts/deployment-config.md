@@ -33,6 +33,7 @@ One non-empty YAML mapping, up to 1,048,576 bytes inclusive, with exactly one do
 | `database.path` | string | Required, non-empty. |
 | `operator.socket_path` | string | Optional, default `/run/smartcar-broker/operator.sock`; supplied value must be non-empty, contain no NUL and resolve as a pathname whose absolute form is shorter than 108 bytes. |
 | `operator.group_id` | integer | Optional, non-negative and representable as Go `int`; defaults to daemon process group ID. |
+| `logging.verbose` | boolean | Optional, default `false`; enables sanitized debug diagnostics to standard error. |
 | `provider.credentials_file` | string | Required absolute path to protected credentials YAML file. |
 | `provider.redirect_uri` | string | Required absolute HTTPS URI with host, exact path `/ui/connect/callback`, no query, userinfo, opaque component or fragment. |
 
@@ -56,6 +57,8 @@ operator:
 provider:
   credentials_file: /etc/smartcar-broker/secrets/credentials.yaml
   redirect_uri: https://broker.example.net/ui/connect/callback
+logging:
+  verbose: false
 ```
 
 These are illustrative paths and an example hostname, not secrets. Keep actual
@@ -73,6 +76,10 @@ Both modes reject unreadable, missing, empty, oversized, malformed or structural
 ## Failure and confidentiality contract
 
 Use nonzero exit on argument, config, resource, validation or connection failure; no fallback or partial serving. Errors identify the selected configuration file and a trusted known field path or error category, optionally line/column. Unknown keys and invalid YAML may contain secrets: do not reproduce arbitrary keys, scalar values, source snippets, underlying YAML decoder text or raw OS/parser messages that can echo untrusted input. Sanitize redirect/other validator errors and avoid content from credential files in all output and logs. Existing successful command output, including intentionally displayed newly created operator token secrets, is unchanged.
+
+Verbose diagnostics begin only after successful configuration loading. They
+report startup and shutdown stages, CLI operation stages, and HTTP interface
+and response status, without request data, credentials, or configuration values.
 
 ## Contract-first test inventory
 

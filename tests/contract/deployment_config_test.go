@@ -36,6 +36,40 @@ func TestDeploymentConfigContract(t *testing.T) {
 		return string(out), err
 	}
 	valid := fmt.Sprintf("operator:\n  socket_path: %q\n", socket)
+	t.Run("verbose CLI diagnostics are optional and safe", func(t *testing.T) {
+		for _, enabled := range []bool{false, true} {
+			content := valid
+			if enabled {
+				content += "logging: {verbose: true}\n"
+			}
+			if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(binary, "--config", configPath, "status")
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil || !strings.Contains(string(out), "Connection: active") {
+				t.Fatalf("status failed: %v: %s", err, stderr.String())
+			}
+			if strings.Contains(stderr.String(), "debug:") != enabled {
+				t.Fatalf("verbose=%t: unexpected diagnostics %q", enabled, stderr.String())
+			}
+		}
+		out, err := run(valid+"logging: {verbose: 'true'}\n", []string{"--config", configPath, "status"})
+		if err == nil || !strings.Contains(out, "logging.verbose") {
+			t.Fatalf("invalid verbose setting accepted: %v: %s", err, out)
+		}
+		if err := os.WriteFile(configPath, []byte(valid+"logging: {verbose: true}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(binary, "--config", configPath, "vehicles", "register", "secret-sentinel")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		if _, err := cmd.Output(); err != nil || strings.Contains(stderr.String(), "secret-sentinel") {
+			t.Fatalf("CLI diagnostics leaked an argument or failed: %v: %s", err, stderr.String())
+		}
+	})
 	t.Run("help describes commands without loading configuration", func(t *testing.T) {
 		missing := filepath.Join(dir, "help-missing.yaml")
 		for _, args := range [][]string{{"--help"}, {"--config", missing, "--help"}, {"--config=" + missing, "--help"}} {

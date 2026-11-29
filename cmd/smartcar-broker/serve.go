@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,6 +28,47 @@ import (
 )
 
 type fileSecrets struct{}
+
+func debugLog(logger *log.Logger, message string) {
+	if logger != nil {
+		logger.Print(message)
+	}
+}
+
+type debugResponse struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *debugResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *debugResponse) WriteHeader(status int) {
+	if status >= 200 && w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *debugResponse) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func debugRequests(handler http.Handler, name string, logger *log.Logger) http.Handler {
+	if logger == nil {
+		return handler
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response := &debugResponse{ResponseWriter: w}
+		handler.ServeHTTP(response, r)
+		if response.status == 0 {
+			response.status = http.StatusOK
+		}
+		logger.Printf("%s request completed with status %d", name, response.status)
+	})
+}
 
 func (fileSecrets) ResolveSecret(ctx context.Context, reference broker.SecretReference) ([]byte, error) {
 	if ctx == nil || ctx.Err() != nil {
@@ -158,10 +200,11 @@ func initializeStartup(ctx context.Context, db *sql.DB, provider startup.SignalP
 	return nil
 }
 
-func runServer(ctx context.Context, settings config.ServiceConfig) error {
+func runServer(ctx context.Context, settings config.ServiceConfig, debug *log.Logger) error {
 	listeners, databasePath, socketPath, groupID := settings.Listeners, settings.Database, settings.Socket, settings.GroupID
 	references, redirect := settings.References, settings.RedirectURI
 	resolver := fileSecrets{}
+	debugLog(debug, "validating protected provider credentials")
 	var managementToken []byte
 	for i, reference := range references {
 		secret, err := resolver.ResolveSecret(ctx, reference)
@@ -176,6 +219,7 @@ func runServer(ctx context.Context, settings config.ServiceConfig) error {
 	}
 	defer clear(managementToken)
 
+	debugLog(debug, "opening database")
 	db, err := storage.Open(ctx, databasePath)
 	if err != nil {
 		return errors.New("cannot open database.path")
@@ -194,11 +238,13 @@ func runServer(ctx context.Context, settings config.ServiceConfig) error {
 	if err != nil {
 		return err
 	}
+	debugLog(debug, "binding HTTP listeners")
 	bound, err := server.BindListeners(listeners)
 	if err != nil {
 		return err
 	}
 	defer bound.Close()
+	debugLog(debug, "creating operator socket")
 	socket, err := operator.ListenOperatorSocket(operator.OperatorSocketConfig{
 		DB: db, Path: socketPath, GroupID: groupID,
 		Authorizer: operator.LinuxOperatorAuthorizer{OwnerUID: uint32(os.Geteuid()), GroupID: uint32(groupID)},
@@ -209,10 +255,14 @@ func runServer(ctx context.Context, settings config.ServiceConfig) error {
 	}
 	defer socket.Close()
 
+	debugLog(debug, "running startup refresh")
 	if err := initializeStartup(ctx, db, provider, os.Stderr); err != nil {
 		return err
 	}
+	debugLog(debug, "startup refresh finished; listeners ready")
 	webhook, private := newHTTPHandlers(db, string(managementToken), connect, provider)
+	webhook = debugRequests(webhook, "webhook", debug)
+	private = debugRequests(private, "private API/UI", debug)
 	runContext, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan error, 2)
@@ -224,5 +274,6 @@ func runServer(ctx context.Context, settings config.ServiceConfig) error {
 	}
 	cancel()
 	second := <-results
+	debugLog(debug, "service stopped")
 	return errors.Join(first, second)
 }

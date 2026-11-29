@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -155,6 +156,28 @@ func TestDaemonHTTPRouteSeparation(t *testing.T) {
 		tt.handler.ServeHTTP(response, httptest.NewRequest(tt.method, tt.path, nil))
 		if response.Code != tt.want {
 			t.Errorf("%s %s: got %d, want %d", tt.method, tt.path, response.Code, tt.want)
+		}
+	}
+}
+
+func TestDebugRequestsRecordsStatusWithoutRequestData(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNoContent} {
+		var output bytes.Buffer
+		logger := log.New(&output, "debug: ", 0)
+		handler := debugRequests(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if status == http.StatusOK {
+				_, _ = w.Write([]byte("response"))
+			} else {
+				w.WriteHeader(status)
+			}
+		}), "private API/UI", logger)
+		request := httptest.NewRequest(http.MethodGet, "/secret-sentinel?secret-sentinel", nil)
+		request.Header.Set("Authorization", "secret-sentinel")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != status || !strings.Contains(output.String(), fmt.Sprintf("status %d", status)) ||
+			strings.Contains(output.String(), "secret-sentinel") {
+			t.Fatalf("unexpected response or diagnostics: status=%d log=%q", response.Code, output.String())
 		}
 	}
 }

@@ -15,8 +15,11 @@ const DefaultConfigPath = "/etc/smartcar-broker/config.yaml"
 const maxConfigSize = 1 << 20
 
 type Deployment struct {
-	Webhook  DeploymentListener `yaml:"webhook"`
-	API      DeploymentListener `yaml:"api"`
+	Webhook DeploymentListener `yaml:"webhook"`
+	API     DeploymentListener `yaml:"api"`
+	Logging struct {
+		Verbose bool `yaml:"verbose"`
+	} `yaml:"logging"`
 	Database struct {
 		Path string `yaml:"path"`
 	} `yaml:"database"`
@@ -41,6 +44,7 @@ type DeploymentListener struct {
 var deploymentFields = map[string]map[string]string{
 	"webhook":  {"addresses": "strings", "port": "int", "tls_cert_file": "string", "tls_key_file": "string", "trusted_terminator": "bool"},
 	"api":      {"addresses": "strings", "port": "int", "tls_cert_file": "string", "tls_key_file": "string", "trusted_terminator": "bool"},
+	"logging":  {"verbose": "bool"},
 	"database": {"path": "string"},
 	"operator": {"socket_path": "string", "group_id": "int"},
 	"provider": {"credentials_file": "string", "redirect_uri": "string"},

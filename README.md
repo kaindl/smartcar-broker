@@ -87,6 +87,7 @@ trusted HTTPS terminator:
 | Local operator socket     | `operator.socket_path` (optional; defaults to `/run/smartcar-broker/operator.sock`) and `operator.group_id` (optional numeric group ID; defaults to the process group) |
 | Smartcar provider         | `provider.credentials_file` (required absolute path to the protected credentials YAML file)                                                                            |
 | Smartcar Connect callback | `provider.redirect_uri` (required registered HTTPS URL with path `/ui/connect/callback` and no query or fragment)                                                      |
+| Debug diagnostics         | `logging.verbose` (optional boolean; defaults to `false`)                                                                                                              |
 
 The credentials YAML file must be a regular file owned by the broker user,
 inaccessible to group and other users, and not a symbolic link. It contains
@@ -126,7 +127,16 @@ operator:
 provider:
   credentials_file: /etc/smartcar-broker/secrets/credentials.yaml
   redirect_uri: https://broker.example.net/ui/connect/callback
+logging:
+  verbose: false
 ```
+
+Set `logging.verbose: true` to write timestamped debug messages to standard
+error for service startup and shutdown, CLI operations, and HTTP request
+completion (interface and status only). Request paths, bodies, credentials,
+tokens, and configuration values are not logged. The setting takes effect
+only after the configuration file is successfully read; restart the service
+after changing it.
 
 Example protected credentials file (use actual values from Smartcar and quote
 them as YAML strings):

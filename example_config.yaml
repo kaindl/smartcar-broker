@@ -15,3 +15,5 @@ operator:
 provider:
   credentials_file: /etc/smartcar-broker/secrets/credentials.yaml
   redirect_uri: https://broker.example.net/ui/connect/callback
+logging:
+  verbose: false

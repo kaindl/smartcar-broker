@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,10 +66,15 @@ func TestDeploymentProcessRestartPreservesState(t *testing.T) {
 		"database: {path: %q}\noperator: {socket_path: %q}\n"+
 		"provider: {credentials_file: %q, redirect_uri: 'https://example.test/ui/connect/callback'}\n",
 		ports[0], ports[1], dbPath, socketPath, credentials)
-	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	for _, expected := range []int{900, 1200} {
+		verbose := expected == 900
+		configContent := config
+		if verbose {
+			configContent += "logging: {verbose: true}\n"
+		}
+		if err := os.WriteFile(configPath, []byte(configContent), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		cmd := exec.Command(binary, "--config", configPath, "serve")
 		var diagnostics bytes.Buffer
 		cmd.Stderr = &diagnostics
@@ -104,6 +110,19 @@ func TestDeploymentProcessRestartPreservesState(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		if expected == 900 {
+			request, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/webhooks/smartcar?secret-sentinel", ports[0]), strings.NewReader("secret-sentinel"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "secret-sentinel")
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			if response.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("unexpected webhook status: %d", response.StatusCode)
+			}
 			change := exec.Command(binary, "--config", configPath, "settings", "set", "--freshness", "1200")
 			if out, err := change.CombinedOutput(); err != nil {
 				t.Fatalf("update setting: %v: %s", err, out)
@@ -120,6 +139,13 @@ func TestDeploymentProcessRestartPreservesState(t *testing.T) {
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("daemon shutdown timed out")
+		}
+		logs := diagnostics.String()
+		if strings.Contains(logs, "debug:") != verbose || strings.Contains(logs, "secret-sentinel") || strings.Contains(logs, "dummy-secret") || strings.Contains(logs, "dummy-token") {
+			t.Fatalf("unsafe or unexpected daemon diagnostics: %s", logs)
+		}
+		if verbose && (!strings.Contains(logs, "listeners ready") || !strings.Contains(logs, "webhook request") || !strings.Contains(logs, "401")) {
+			t.Fatalf("missing runtime diagnostics: %s", logs)
 		}
 	}
 }

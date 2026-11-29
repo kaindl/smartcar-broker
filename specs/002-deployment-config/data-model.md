@@ -4,7 +4,13 @@ The [configuration contract](contracts/deployment-config.md) is authoritative fo
 
 ## Deployment configuration
 
-One selected YAML mapping holds optional typed sections `webhook`, `api`, `database`, `operator`, `provider`. Selection is independent of contents; omitted sections are allowed by the common parser and validated according to invocation. The selected file must be readable, non-empty and valid; the application does not enforce its ownership or mode. An administrator protects the file and directory. No environment values are merged.
+One selected YAML mapping holds optional typed sections `webhook`, `api`, `database`, `operator`, `provider`, and `logging`. Selection is independent of contents; omitted sections are allowed by the common parser and validated according to invocation. The selected file must be readable, non-empty and valid; the application does not enforce its ownership or mode. An administrator protects the file and directory. No environment values are merged.
+
+## Diagnostics
+
+`logging.verbose` is an optional boolean, default `false`, enabling sanitized
+debug messages on standard error after the configuration is loaded. It applies
+to both the daemon and local CLI, without exposing request data or credentials.
 
 ## Listener
 

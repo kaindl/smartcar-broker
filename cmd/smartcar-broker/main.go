@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/signal"
@@ -91,12 +92,18 @@ func runCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	var debug *log.Logger
+	if deployment.Logging.Verbose {
+		debug = log.New(os.Stderr, "debug: ", log.LstdFlags)
+		debug.Print("configuration loaded")
+	}
 	if service {
+		debugLog(debug, "validating service configuration")
 		settings, err := deployment.ValidateService()
 		if err != nil {
 			return fmt.Errorf("configuration %s: %w", strconv.QuoteToASCII(path), err)
 		}
-		if err := runServer(ctx, settings); err != nil {
+		if err := runServer(ctx, settings, debug); err != nil {
 			return fmt.Errorf("configuration %s: %w", strconv.QuoteToASCII(path), err)
 		}
 		return nil
@@ -105,8 +112,10 @@ func runCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("configuration %s: %w", strconv.QuoteToASCII(path), err)
 	}
+	debugLog(debug, "connecting to operator socket")
 	if err := runCLI(ctx, args, socket, os.Stdin, os.Stdout, os.Stderr); err != nil {
 		return fmt.Errorf("configuration %s: %w", strconv.QuoteToASCII(path), err)
 	}
+	debugLog(debug, "operator command completed")
 	return nil
 }
