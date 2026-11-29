@@ -2,9 +2,11 @@ package smartcar
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +21,12 @@ import (
 type testSecretResolver struct {
 	values map[string][]byte
 	err    error
+}
+
+type failingTransport struct{ err error }
+
+func (t failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, t.err
 }
 
 func (r testSecretResolver) ResolveSecret(_ context.Context, reference broker.SecretReference) ([]byte, error) {
@@ -59,6 +67,97 @@ func testClient(t *testing.T, handler http.Handler) (*Client, *httptest.Server) 
 	client.iamEndpoint = server.URL + "/oauth2/token"
 	client.vehicleEndpoint = server.URL + "/v3"
 	return client, server
+}
+
+func TestConnectVerificationDebugDiagnostics(t *testing.T) {
+	tests := []struct {
+		name, tokenBody, connectionsBody string
+		tokenStatus, connectionsStatus   int
+		want                             string
+	}{
+		{"authentication rejected", "secret-sentinel", "", 401, 200, "authentication failed with HTTP status 401"},
+		{"invalid token", "secret-sentinel", "", 200, 200, "invalid application token response"},
+		{"connections rejected", `{"access_token":"secret-sentinel","token_type":"Bearer","expires_in":3600}`, "secret-sentinel", 200, 403, "API returned HTTP status 403"},
+		{"invalid response", `{"access_token":"secret-sentinel","token_type":"Bearer","expires_in":3600}`, "secret-sentinel", 200, 200, "invalid API response"},
+		{"invalid pagination", `{"access_token":"secret-sentinel","token_type":"Bearer","expires_in":3600}`, `{"data":[],"meta":{"pageNumber":2,"pageSize":50,"totalCount":0}}`, 200, 200, "invalid connection pagination"},
+		{"no active vehicles", `{"access_token":"secret-sentinel","token_type":"Bearer","expires_in":3600}`, `{"data":[],"meta":{"pageNumber":1,"pageSize":50,"totalCount":0}}`, 200, 200, "no active connections"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/oauth2/token" {
+					w.WriteHeader(tt.tokenStatus)
+					_, _ = w.Write([]byte(tt.tokenBody))
+					return
+				}
+				w.WriteHeader(tt.connectionsStatus)
+				_, _ = w.Write([]byte(tt.connectionsBody))
+			}))
+			defer server.Close()
+			appRef, _ := broker.ParseSecretReference("file:/app")
+			secretRef, _ := broker.ParseSecretReference("file:/secret")
+			config := Config{
+				HTTPClient: server.Client(),
+				Secrets: testSecretResolver{values: map[string][]byte{
+					appRef.String(): []byte("secret-sentinel"), secretRef.String(): []byte("secret-sentinel"),
+				}},
+				ApplicationIDReference: appRef, ClientSecretReference: secretRef,
+			}
+			var messages []string
+			config.DebugLog = func(message string) { messages = append(messages, message) }
+			client, err := NewClient(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.iamEndpoint = server.URL + "/oauth2/token"
+			client.vehicleEndpoint = server.URL + "/v3"
+			if err := client.VerifyConnection(context.Background(), "secret-sentinel"); err == nil {
+				t.Fatal("expected verification failure")
+			}
+			output := strings.Join(messages, "\n")
+			if !strings.Contains(output, tt.want) || strings.Contains(output, "secret-sentinel") {
+				t.Fatalf("unsafe or missing diagnostics: %q", output)
+			}
+		})
+	}
+}
+
+func TestConnectVerificationTransportDiagnosticsAreSanitized(t *testing.T) {
+	appRef, _ := broker.ParseSecretReference("file:/app")
+	secretRef, _ := broker.ParseSecretReference("file:/secret")
+	for _, tt := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"DNS", &net.DNSError{Err: "secret-sentinel", Name: "secret-sentinel"}, "DNS failure"},
+		{"timeout", context.DeadlineExceeded, "timeout"},
+		{"TLS", x509.UnknownAuthorityError{}, "TLS failure"},
+		{"other", errors.New("secret-sentinel"), "network or TLS failure"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var messages []string
+			client, err := NewClient(Config{
+				HTTPClient: &http.Client{Transport: failingTransport{err: tt.err}},
+				Secrets: testSecretResolver{values: map[string][]byte{
+					appRef.String(): []byte("app"), secretRef.String(): []byte("secret"),
+				}},
+				ApplicationIDReference: appRef,
+				ClientSecretReference:  secretRef,
+				DebugLog:               func(message string) { messages = append(messages, message) },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.VerifyConnection(context.Background(), "user"); err == nil {
+				t.Fatal("expected transport failure")
+			}
+			output := strings.Join(messages, "\n")
+			if !strings.Contains(output, "authentication request failed ("+tt.want+")") || strings.Contains(output, "secret-sentinel") {
+				t.Fatalf("unsafe or missing diagnostics: %q", output)
+			}
+		})
+	}
 }
 
 func TestBuildConnectURLUsesOnlyValidatedReferenceAndBrowserState(t *testing.T) {

@@ -4,10 +4,13 @@ package smartcar
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -41,6 +44,8 @@ type Config struct {
 	Secrets                SecretResolver
 	ApplicationIDReference broker.SecretReference
 	ClientSecretReference  broker.SecretReference
+	// DebugLog receives sanitized diagnostics and must be safe for concurrent calls.
+	DebugLog func(string)
 }
 
 // Vehicle is validated metadata returned by Smartcar's Connections API.
@@ -60,6 +65,7 @@ type Client struct {
 	secrets    SecretResolver
 	appIDRef   broker.SecretReference
 	secretRef  broker.SecretReference
+	debugLog   func(string)
 
 	iamEndpoint     string
 	vehicleEndpoint string
@@ -86,11 +92,40 @@ func NewClient(config Config) (*Client, error) {
 		secrets:         config.Secrets,
 		appIDRef:        config.ApplicationIDReference,
 		secretRef:       config.ClientSecretReference,
+		debugLog:        config.DebugLog,
 		iamEndpoint:     defaultIAMEndpoint,
 		vehicleEndpoint: defaultVehicleEndpoint,
 		connectEndpoint: defaultConnectEndpoint,
 		now:             time.Now,
 	}, nil
+}
+
+func (c *Client) debug(message string) {
+	if c.debugLog != nil {
+		c.debugLog(message)
+	}
+}
+
+func transportFailure(err error) string {
+	var dns *net.DNSError
+	var network net.Error
+	var unknownAuthority x509.UnknownAuthorityError
+	var invalidCertificate x509.CertificateInvalidError
+	var hostname x509.HostnameError
+	var tlsRecord tls.RecordHeaderError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.As(err, &dns):
+		return "DNS failure"
+	case errors.As(err, &unknownAuthority), errors.As(err, &invalidCertificate),
+		errors.As(err, &hostname), errors.As(err, &tlsRecord):
+		return "TLS failure"
+	default:
+		return "network or TLS failure"
+	}
 }
 
 // BuildConnectURL constructs the browser authorization URL without starting a
@@ -123,9 +158,13 @@ func (c *Client) BuildConnectURL(ctx context.Context, redirect broker.RedirectUR
 func (c *Client) VerifyConnection(ctx context.Context, rawUserID string) error {
 	vehicles, err := c.ListVehicles(ctx, rawUserID)
 	if err != nil {
+		if c != nil {
+			c.debug("Smartcar Connect verification failed")
+		}
 		return err
 	}
 	if len(vehicles) == 0 {
+		c.debug("Smartcar Connect verification found no active connections")
 		return errors.New("Smartcar did not confirm an active connection")
 	}
 	return nil
@@ -139,6 +178,7 @@ func (c *Client) ListVehicles(ctx context.Context, rawUserID string) ([]Vehicle,
 	}
 	userID, err := broker.ParseProviderUserID(rawUserID)
 	if err != nil {
+		c.debug("Smartcar connection verification received an invalid user ID")
 		return nil, errors.New("Smartcar user ID is invalid")
 	}
 	token, err := c.applicationToken(ctx)
@@ -147,6 +187,7 @@ func (c *Client) ListVehicles(ctx context.Context, rawUserID string) ([]Vehicle,
 	}
 	endpoint, err := url.Parse(c.vehicleEndpoint)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" {
+		c.debug("Smartcar API endpoint is invalid")
 		return nil, errors.New("Smartcar API endpoint is invalid")
 	}
 	basePath := strings.TrimRight(endpoint.Path, "/")
@@ -167,23 +208,28 @@ func (c *Client) ListVehicles(ctx context.Context, rawUserID string) ([]Vehicle,
 			return nil, err
 		}
 		if err := validateConnectionsPage(response, page); err != nil {
+			c.debug("Smartcar returned invalid connection pagination")
 			return nil, err
 		}
 		for _, record := range response.Data {
 			if record.Attributes.User.ID != userID.String() {
+				c.debug("Smartcar returned a connection for an unexpected user")
 				return nil, errors.New("Smartcar returned a connection for an unexpected user")
 			}
 			if record.Attributes.Status.Name != "ACTIVE" &&
 				record.Attributes.Status.Name != "DEGRADED" &&
 				record.Attributes.Status.Name != "DISABLED" {
+				c.debug("Smartcar returned an invalid connection status")
 				return nil, errors.New("Smartcar returned an invalid connection status")
 			}
 			vehicleID, err := broker.ParseVehicleID(record.Relationships.Vehicle.Data.ID)
 			if err != nil {
+				c.debug("Smartcar returned an invalid vehicle identifier")
 				return nil, errors.New("Smartcar returned an invalid vehicle identifier")
 			}
 			summary := record.Attributes.Vehicle
 			if err := validateVehicleSummary(summary); err != nil {
+				c.debug("Smartcar returned invalid vehicle metadata")
 				return nil, err
 			}
 			if record.Attributes.Status.Name != "ACTIVE" {
@@ -206,6 +252,7 @@ func (c *Client) ListVehicles(ctx context.Context, rawUserID string) ([]Vehicle,
 			return vehicles, nil
 		}
 	}
+	c.debug("Smartcar returned too many connection pages")
 	return nil, errors.New("Smartcar returned too many connection pages")
 }
 
@@ -219,11 +266,13 @@ func (c *Client) applicationToken(ctx context.Context) (string, error) {
 
 	clientID, err := c.secrets.ResolveSecret(ctx, c.appIDRef)
 	if err != nil || !validCredential(clientID) {
+		c.debug("Smartcar application credential is unavailable")
 		return "", errors.New("Smartcar application credential is unavailable")
 	}
 	clientSecret, err := c.secrets.ResolveSecret(ctx, c.secretRef)
 	if err != nil || !validCredential(clientSecret) {
 		clear(clientID)
+		c.debug("Smartcar client credential is unavailable")
 		return "", errors.New("Smartcar client credential is unavailable")
 	}
 	form := url.Values{}
@@ -237,15 +286,18 @@ func (c *Client) applicationToken(ctx context.Context) (string, error) {
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.iamEndpoint, bytes.NewReader(body))
 	if err != nil {
+		c.debug("could not create Smartcar authentication request")
 		return "", errors.New("could not create Smartcar authentication request")
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response, err := c.do(request)
 	if err != nil {
+		c.debug("Smartcar authentication request failed (" + transportFailure(err) + ")")
 		return "", errors.New("Smartcar authentication request failed")
 	}
 	defer response.Body.Close()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		c.debug(fmt.Sprintf("Smartcar authentication failed with HTTP status %d", response.StatusCode))
 		return "", fmt.Errorf("Smartcar authentication failed with HTTP status %d", response.StatusCode)
 	}
 	var token tokenResponse
@@ -253,6 +305,7 @@ func (c *Client) applicationToken(ctx context.Context) (string, error) {
 		!validCredential([]byte(token.AccessToken)) ||
 		!strings.EqualFold(token.TokenType, "Bearer") ||
 		token.ExpiresIn < 60 || token.ExpiresIn > 24*60*60 {
+		c.debug("Smartcar returned an invalid application token response")
 		return "", errors.New("Smartcar returned an invalid application token response")
 	}
 	c.accessToken = token.AccessToken
@@ -267,6 +320,7 @@ func (c *Client) getJSON(ctx context.Context, endpoint, accessToken string, dest
 func (c *Client) getScopedJSON(ctx context.Context, endpoint, accessToken, userID string, destination any) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
+		c.debug("could not create Smartcar API request")
 		return errors.New("could not create Smartcar API request")
 	}
 	request.Header.Set("Authorization", "Bearer "+accessToken)
@@ -275,13 +329,16 @@ func (c *Client) getScopedJSON(ctx context.Context, endpoint, accessToken, userI
 	}
 	response, err := c.do(request)
 	if err != nil {
+		c.debug("Smartcar API request failed (" + transportFailure(err) + ")")
 		return errors.New("Smartcar API request failed")
 	}
 	defer response.Body.Close()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		c.debug(fmt.Sprintf("Smartcar API returned HTTP status %d", response.StatusCode))
 		return fmt.Errorf("Smartcar API returned HTTP status %d", response.StatusCode)
 	}
 	if err := decodeProviderJSON(response.Body, destination); err != nil {
+		c.debug("Smartcar returned an invalid API response")
 		return errors.New("Smartcar returned an invalid API response")
 	}
 	return nil

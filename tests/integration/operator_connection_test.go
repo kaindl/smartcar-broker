@@ -8,11 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +39,87 @@ type integrationConnectProvider struct {
 	verifyErr error
 	vehicles  []smartcar.Vehicle
 	listErr   error
+}
+
+type diagnosticSecretResolver struct{}
+
+func (diagnosticSecretResolver) ResolveSecret(context.Context, broker.SecretReference) ([]byte, error) {
+	return []byte("secret-sentinel"), nil
+}
+
+type diagnosticTransport struct{}
+
+func (diagnosticTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusUnauthorized,
+		Body:       io.NopCloser(strings.NewReader("secret-sentinel")),
+		Header:     make(http.Header),
+	}, nil
+}
+
+func TestConnectFailureShowsSafeVerboseProviderDiagnostics(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		t.Run(strconv.FormatBool(verbose), func(t *testing.T) {
+			ctx := context.Background()
+			db := openWebhookIntegrationDB(t, filepath.Join(t.TempDir(), "broker.db"))
+			defer db.Close()
+			password := []byte("integration operator password")
+			if err := operator.InitializePassword(ctx, db, password, password, operator.ConsolePeer{}, integrationConsoleAuthorizer{}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			login, err := operator.Login(ctx, db, password, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			appRef, _ := broker.ParseSecretReference("file:/app")
+			secretRef, _ := broker.ParseSecretReference("file:/secret")
+			managementRef, _ := broker.ParseSecretReference("file:/management")
+			redirect, _ := broker.ParseRedirectURI("https://broker.example.invalid/ui/connect/callback")
+			var messages []string
+			config := smartcar.Config{
+				HTTPClient: &http.Client{Transport: diagnosticTransport{}}, Secrets: diagnosticSecretResolver{},
+				ApplicationIDReference: appRef, ClientSecretReference: secretRef,
+			}
+			if verbose {
+				config.DebugLog = func(message string) { messages = append(messages, message) }
+			}
+			provider, err := smartcar.NewClient(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			connect, err := broker.NewConnectService(broker.ConnectConfig{
+				DB: db, Provider: provider, ApplicationIDReference: appRef, ClientSecretReference: secretRef,
+				ManagementTokenReference: managementRef, RedirectURI: redirect, Now: func() time.Time { return now },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ui := operator.NewUIRoutes(operator.UIConfig{DB: db, Connect: connect, Vehicles: provider, Now: func() time.Time { return now }})
+			startRequest := httptest.NewRequest(http.MethodPost, "/ui/connect", strings.NewReader(url.Values{"csrf": {login.CSRFToken}}.Encode()))
+			startRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			startRequest.AddCookie(&http.Cookie{Name: "broker_session", Value: login.SessionID})
+			start := httptest.NewRecorder()
+			ui.ServeHTTP(start, startRequest)
+			location, err := url.Parse(start.Header().Get("Location"))
+			if err != nil || start.Code != http.StatusSeeOther || location.Query().Get("state") == "" {
+				t.Fatalf("connect start failed: status=%d error=%v", start.Code, err)
+			}
+			callback := httptest.NewRequest(http.MethodGet, "/ui/connect/callback?state="+url.QueryEscape(location.Query().Get("state"))+"&user_id=secret-sentinel", nil)
+			callback.AddCookie(&http.Cookie{Name: "broker_session", Value: login.SessionID})
+			result := httptest.NewRecorder()
+			ui.ServeHTTP(result, callback)
+			connection, err := broker.GetConnection(ctx, db)
+			if err != nil || result.Code != http.StatusSeeOther || result.Header().Get("Location") != "/ui?connection=error" ||
+				connection.LastError != broker.FailureProviderUnavailable {
+				t.Fatalf("Connect outcome changed: status=%d connection=%+v error=%v", result.Code, connection, err)
+			}
+			output := strings.Join(messages, "\n")
+			if strings.Contains(output, "secret-sentinel") || strings.Contains(output, "authentication failed with HTTP status 401") != verbose {
+				t.Fatalf("unsafe or unexpected diagnostic output: %q", output)
+			}
+		})
+	}
 }
 
 func (p integrationConnectProvider) BuildConnectURL(_ context.Context, redirect broker.RedirectURI, state string) (string, error) {

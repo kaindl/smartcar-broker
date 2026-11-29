@@ -78,8 +78,10 @@ Both modes reject unreadable, missing, empty, oversized, malformed or structural
 Use nonzero exit on argument, config, resource, validation or connection failure; no fallback or partial serving. Errors identify the selected configuration file and a trusted known field path or error category, optionally line/column. Unknown keys and invalid YAML may contain secrets: do not reproduce arbitrary keys, scalar values, source snippets, underlying YAML decoder text or raw OS/parser messages that can echo untrusted input. Sanitize redirect/other validator errors and avoid content from credential files in all output and logs. Existing successful command output, including intentionally displayed newly created operator token secrets, is unchanged.
 
 Verbose diagnostics begin only after successful configuration loading. They
-report startup and shutdown stages, CLI operation stages, and HTTP interface
-and response status, without request data, credentials, or configuration values.
+report startup and shutdown stages, CLI operation stages, HTTP interface and
+response status, and sanitized Smartcar authentication and connection
+verification failures, without request data, credentials, or configuration
+values.
 
 ## Contract-first test inventory
 

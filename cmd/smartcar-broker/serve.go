@@ -225,9 +225,13 @@ func runServer(ctx context.Context, settings config.ServiceConfig, debug *log.Lo
 		return errors.New("cannot open database.path")
 	}
 	defer db.Close()
-	provider, err := smartcar.NewClient(smartcar.Config{
+	providerConfig := smartcar.Config{
 		Secrets: resolver, ApplicationIDReference: references[0], ClientSecretReference: references[1],
-	})
+	}
+	if debug != nil {
+		providerConfig.DebugLog = func(message string) { debug.Print(message) }
+	}
+	provider, err := smartcar.NewClient(providerConfig)
 	if err != nil {
 		return err
 	}

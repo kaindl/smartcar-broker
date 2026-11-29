@@ -138,6 +138,12 @@ tokens, and configuration values are not logged. The setting takes effect
 only after the configuration file is successfully read; restart the service
 after changing it.
 
+If Connect reports `provider_unavailable`, verbose output identifies the
+failed Smartcar authentication or connection-verification stage, including
+HTTP status or a sanitized transport/validation category when available.
+Retry Connect after enabling verbose logging to capture the failure; provider
+response bodies and user identifiers are never logged.
+
 Example protected credentials file (use actual values from Smartcar and quote
 them as YAML strings):
 
